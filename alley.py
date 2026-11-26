@@ -411,7 +411,9 @@ def key(action):
     st = tab_state()
     if not st:
         return
-    focused = next((w for w in st['wins'].values() if w.get('is_focused')), None)
+    # is_active: the pane focused in its window, whether or not the window
+    # has the desktop's focus (is_focused wants both)
+    focused = next((w for w in st['wins'].values() if w.get('is_active')), None)
     if not focused or kind(focused) == 'tree':
         return
     k = kind(focused)
@@ -485,28 +487,29 @@ def hand_to_viewer(path):
 
 
 def open_file(path):
-    """path in the editor panel: handed to the panel if one is open, else a
-    new panel beside the tree. An image goes to a panel showing images, or
-    over the editor for a moment, since an editor cannot show it."""
+    """path in the editor panel, which takes the focus: handed to the panel
+    if one is open, else a new panel beside the tree. An image goes to a panel
+    showing images, or over the editor for a moment, since an editor cannot
+    show it."""
     st = tab_state()
     if not st:
         return
     view = find(st, 'viewer')
     sock = nvim_sock()
-    if view and hand_to_viewer(path):       # a panel showing images
-        return
-    if view and is_image(path):             # over the editor, a key away
-        burst([('focus-window', {'match': f"id:{view[0]['id']}"}),
-               ('launch', {'type': 'overlay', 'var': ['role=overlay'],
-                           'args': me('--image', path)})])
-        return
-    if view and os.path.exists(sock):       # nvim: it opens the file itself
-        subprocess.run(['nvim', '--server', sock, '--remote', path],
-                       capture_output=True)
-        return
-    if view:                                # vim, vi: typed in, as by hand
-        kc('send-text', match=f"id:{view[0]['id']}",
-           data='text:\x1b:e ' + vi_escape(path) + '\r')
+    if view:
+        here = f"id:{view[0]['id']}"
+        if is_image(path) and not hand_to_viewer(path):   # over the editor, a key away
+            burst([('focus-window', {'match': here}),
+                   ('launch', {'type': 'overlay', 'var': ['role=overlay'],
+                               'args': me('--image', path)})])
+            return
+        if not is_image(path) and not hand_to_viewer(path):
+            if os.path.exists(sock):        # nvim: it opens the file itself
+                subprocess.run(['nvim', '--server', sock, '--remote', path],
+                               capture_output=True)
+            else:                           # vim, vi: typed in, as by hand
+                kc('send-text', match=here, data='text:\x1b:e ' + vi_escape(path) + '\r')
+        kc('focus-window', match=here)
         return
     for left in (sock, view_fifo()):        # left by a viewer that died
         if os.path.exists(left):
@@ -514,7 +517,7 @@ def open_file(path):
     tree = find(st, 'tree')[0]['id']
     # beside the tree, and every split to its new ratio, in one burst
     burst([('focus-window', {'match': f'id:{tree}'}),
-           ('launch', {'type': 'window', 'location': 'vsplit', 'keep_focus': True,
+           ('launch', {'type': 'window', 'location': 'vsplit',
                        'var': ['role=viewer'], 'cwd': os.path.dirname(path),
                        'args': me('--viewer', path)})]
           + plan(foresee_split(st, tree, 'viewer'), extent(st)))

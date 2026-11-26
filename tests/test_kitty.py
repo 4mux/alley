@@ -70,6 +70,9 @@ class InKitty(unittest.TestCase):
         w = alley.find(self.st(), kind)
         return alley.kc('get-text', match=f"id:{w[-1]['id']}").get('data', '') if w else ''
 
+    def focused(self):
+        return next(alley.kind(w) for w in self.st()['wins'].values() if w['is_active'])
+
     def focus(self, kind, i=0):
         alley.kc('focus-window', match=f"id:{alley.find(self.st(), kind)[i]['id']}")
         time.sleep(0.15)
@@ -118,24 +121,32 @@ class InKitty(unittest.TestCase):
         self.assertEqual(self.steps(click), 1)
         self.assertIn('viewer', self.kinds())
         self.assertIn('red.png', self.text('viewer'))
+        self.assertEqual(self.focused(), 'viewer')
 
     def test_3_images_swap_and_text_becomes_the_editor(self):
+        self.focus('tree')
         alley.open_file(os.path.join(self.d, 'repo', 'blue.png'))
         time.sleep(1)
         self.assertIn('blue.png', self.text('viewer'))
+        self.assertEqual(self.focused(), 'viewer')
+        self.focus('tree')
         alley.open_file(os.path.join(self.d, 'repo', 'src', 'notes.txt'))
         time.sleep(1.5)
         self.assertEqual(self.kinds().count('viewer'), 1)
         self.assertIn('plain text notes', self.text('viewer'))
+        self.assertEqual(self.focused(), 'viewer')
 
     def test_4_image_over_the_editor_then_back(self):
+        self.focus('tree')
         alley.open_file(os.path.join(self.d, 'repo', 'red.png'))
         time.sleep(1.2)
         self.assertIn('overlay', self.kinds())
+        self.assertEqual(self.focused(), 'overlay')
         alley.kc('send-text', match='var:role=overlay', data='text:q')
         time.sleep(1)
         self.assertNotIn('overlay', self.kinds())
         self.assertIn('plain text notes', self.text('viewer'))
+        self.assertEqual(self.focused(), 'viewer')
 
     def test_5_editor_quit_in_one_move(self):
         self.assertEqual(self.steps(self.quit_editor, settle=0.3), 1)

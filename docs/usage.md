@@ -66,7 +66,8 @@ install them.
   ([workspace.md](workspace.md#where-the-terminal-goes)) while it sits at a
   bare shell prompt.
 - **Editor panel**, beside the tree, opened by a file and closed by quitting the
-  editor. One at a time: another file opens in the same panel. An image (png,
+  editor; opening a file puts the focus on it. One at a time: another file
+  opens in the same panel. An image (png,
   jpg, gif, webp, bmp, tiff) is shown there instead, drawn by kitty, until
   q, Esc or Enter; with the editor open, it shows over the editor, and the key
   returns to it.
