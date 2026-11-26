@@ -3,14 +3,19 @@
 the right, a terminal that follows the tree. Needs only kitty: it runs on any
 python 3, kitty's own built-in one included, with nothing but the standard library.
 
-  alley [TARGET]         open Alley on TARGET: a folder, or a VS Code style
-                         workspace .json (only its folders shown); default
-                         the current folder
-  alley tree TARGET      the tree view (the left pane)
-  alley layout           put every pane back to its size
-  alley viewer FILE      the editor pane (nvim, vim or vi; ALLEY_EDITOR to choose)
-  alley key ACTION       close / new window: never the tree, never the last AI
-                         pane or the last terminal
+  alley [TARGET]         open Alley on TARGET: a folder, a workspace file, or
+                         any other file (its repository, the file open);
+                         default the current folder. docs/workspace.md
+
+Its own commands, run by the session and kitty.conf:
+
+  alley --tree TARGET [FILE]   the tree view (the left pane)
+  alley --layout               put every pane back to its size
+  alley --viewer FILE          the editor panel: an image shown, else the editor
+                               (ALLEY_EDITOR, nvim, vim or vi)
+  alley --image FILE           an image, until a key (over the editor)
+  alley --key close|new        close / new window: never the tree, never the
+                               last AI pane or the last terminal
 
 Panes are known by the kitty user var `role` (tree, ai, term, viewer), not by
 title, because shells retitle their windows. The oldest terminal follows the tree.
@@ -36,6 +41,7 @@ import tty
 TREE_COLS = 34          # the tree's width, in cells
 VIEWER_SHARE = 0.55     # the viewer's share of the space right of the tree
 FOLLOW_SHARE = 0.30     # the bottom terminal's share of the height
+AI_PANES = 1            # AI panes at the start; ctrl+shift+enter adds more
 HIDE = {'.git', '__pycache__', 'node_modules', '.venv', '.mypy_cache', '.pytest_cache'}
 SHELLS = {'bash', 'zsh', 'fish', 'sh', 'dash'}
 ME = os.path.abspath(__file__)
@@ -110,7 +116,8 @@ def burst(cmds):
 
 
 def kind(w):
-    """A pane's kind, from the kitty user var `role`: tree, ai, term or viewer."""
+    """A pane's kind, from the kitty user var `role`: tree, ai, term, viewer, or
+    overlay (an image over the editor, outside the layout)."""
     return w.get('user_vars', {}).get('role') or 'term'
 
 
@@ -166,14 +173,14 @@ TERM_LOOP = 'while :; do "$SHELL" || sleep 1; done'   # a terminal outlives exit
 
 
 def build(root):
-    """The session lays down tree | ai over term. kitty 0.32 splits only
-    beside the active window, so the AI row is finished from here: each new
-    AI pane beside the newest."""
+    """The session lays down tree | ai over term. Past the first, AI_PANES are
+    added from here, each beside the newest: kitty 0.32 splits only beside
+    the active window, which a session file cannot choose."""
     st = tab_state()
     if not st or not find(st, 'ai') or not find(st, 'term'):
         return False
     ai = os.environ.get('ALLEY_AI', 'claude')
-    for _ in range(3 - len(find(st, 'ai'))):
+    for _ in range(AI_PANES - len(find(st, 'ai'))):
         kc('focus-window', match=f"id:{find(st, 'ai')[-1]['id']}")
         kc('launch', type='window', location='vsplit', var=['role=ai'],
            cwd=root, args=['sh', '-c', ai_loop(ai)])
@@ -454,12 +461,45 @@ def vi_escape(path):
     return re.sub(r'([ \t%#|"\\\'!*?\[{}$`<])', r'\\\1', path)
 
 
+IMAGES = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff')
+
+
+def is_image(path):
+    return path.lower().endswith(IMAGES)
+
+
+def view_fifo():
+    """Where a viewer showing images listens for the next file."""
+    return nvim_sock()[:-len('.nvim')] + '.view'
+
+
+def hand_to_viewer(path):
+    """Give path to a viewer showing images, if one is listening."""
+    try:
+        fd = os.open(view_fifo(), os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:                         # none there, or nobody reading
+        return False
+    os.write(fd, (path + '\n').encode())
+    os.close(fd)
+    return True
+
+
 def open_file(path):
-    sock = nvim_sock()
+    """path in the editor panel: handed to the panel if one is open, else a
+    new panel beside the tree. An image goes to a panel showing images, or
+    over the editor for a moment, since an editor cannot show it."""
     st = tab_state()
     if not st:
         return
     view = find(st, 'viewer')
+    sock = nvim_sock()
+    if view and hand_to_viewer(path):       # a panel showing images
+        return
+    if view and is_image(path):             # over the editor, a key away
+        burst([('focus-window', {'match': f"id:{view[0]['id']}"}),
+               ('launch', {'type': 'overlay', 'var': ['role=overlay'],
+                           'args': me('--image', path)})])
+        return
     if view and os.path.exists(sock):       # nvim: it opens the file itself
         subprocess.run(['nvim', '--server', sock, '--remote', path],
                        capture_output=True)
@@ -468,29 +508,80 @@ def open_file(path):
         kc('send-text', match=f"id:{view[0]['id']}",
            data='text:\x1b:e ' + vi_escape(path) + '\r')
         return
-    if os.path.exists(sock):
-        os.unlink(sock)                     # left by a viewer that died
+    for left in (sock, view_fifo()):        # left by a viewer that died
+        if os.path.exists(left):
+            os.unlink(left)
     tree = find(st, 'tree')[0]['id']
     # beside the tree, and every split to its new ratio, in one burst
     burst([('focus-window', {'match': f'id:{tree}'}),
            ('launch', {'type': 'window', 'location': 'vsplit', 'keep_focus': True,
                        'var': ['role=viewer'], 'cwd': os.path.dirname(path),
-                       'args': me('viewer', path)})]
+                       'args': me('--viewer', path)})]
           + plan(foresee_split(st, tree, 'viewer'), extent(st)))
 
 
+def kitten():
+    """kitty's kitten, beside kitty: it draws images (icat)."""
+    k = os.path.join(os.path.dirname(os.path.realpath(os.path.expanduser(kitty_exe()))), 'kitten')
+    return k if os.access(k, os.X_OK) else shutil.which('kitten') or 'kitten'
+
+
+def show_images(path, listen):
+    """Show image path fitted to the pane, its name on the last line, until a
+    key: q, Esc or Enter. With listen, files handed over by the tree arrive
+    on view_fifo(): an image replaces the one shown, any other file is
+    returned for the editor. Returns that file, or None."""
+    fifo = None
+    if listen:
+        try:
+            os.mkfifo(view_fifo())
+        except FileExistsError:
+            pass
+        fifo = os.open(view_fifo(), os.O_RDONLY | os.O_NONBLOCK)
+        keep = os.open(view_fifo(), os.O_WRONLY | os.O_NONBLOCK)   # no EOF between writers
+    try:
+        with Screen() as scr:
+            while True:
+                if scr.resized:
+                    scr.resized = False
+                    w, h = scr.size()
+                    scr.write('\x1b[2J')
+                    subprocess.run([kitten(), 'icat', '--stdin=no', '--clear', '--scale-up',
+                                    f'--place={w}x{h - 1}@0x0', path],
+                                   stdout=sys.stdout, stderr=subprocess.DEVNULL)
+                    name = f' {os.path.basename(path)}    q closes'
+                    scr.write(f'\x1b[{h};1H{FAINT}{name[:w - 1]}{RESET}')
+                ready = select.select([scr.fd] + ([fifo] if fifo else []), [], [], 0.5)[0]
+                if scr.fd in ready and any(k in ('q', '\x1b', 'enter') for k in scr.events(0)):
+                    return None
+                if fifo in ready:
+                    for line in os.read(fifo, 4096).decode().splitlines():
+                        if not is_image(line):
+                            return line
+                        path, scr.resized = line, True
+    finally:
+        if fifo:
+            os.close(fifo)
+            os.close(keep)
+            os.unlink(view_fifo())
+
+
 def viewer(path):
-    ed = editor()
-    if os.path.basename(ed[0]) == 'nvim':
-        ed += ['--listen', nvim_sock()]     # so the tree can hand it files
-    subprocess.call(ed + [path])
-    # the editor has quit and the pane closes as we return. A forked copy
-    # (instant, where a new python takes 40 ms) sends the resizes the moment
-    # we go, so the tree never fills the viewer's place. It learns that by a
-    # pipe, which ends as we exit; our pid would linger until kitty reaps us,
-    # which is when kitty takes the pane away: too late
-    st, me = tab_state(), int(os.environ.get('KITTY_WINDOW_ID', '0'))
-    if not st or me not in st['wins']:
+    """The editor panel: images shown, other files in the editor."""
+    while path and is_image(path):
+        path = show_images(path, listen=True)
+    if path:
+        ed = editor()
+        if os.path.basename(ed[0]) == 'nvim':
+            ed += ['--listen', nvim_sock()]     # so the tree can hand it files
+        subprocess.call(ed + [path])
+    # the panel closes as we return. A forked copy (instant, where a new
+    # python takes 40 ms) sends the resizes the moment we go, so the tree
+    # never fills the panel's place. It learns that by a pipe, which ends as
+    # we exit; our pid would linger until kitty reaps us, which is when kitty
+    # takes the pane away: too late
+    st, mine = tab_state(), int(os.environ.get('KITTY_WINDOW_ID', '0'))
+    if not st or mine not in st['wins']:
         return
     r, w = os.pipe()
     if os.fork() == 0:
@@ -500,7 +591,7 @@ def viewer(path):
         for i in (0, 1, 2):
             os.dup2(fd, i)
         os.read(r, 1)                       # returns when the viewer exits
-        settle(st, me, gone_now=True)
+        settle(st, mine, gone_now=True)
         os._exit(0)
     os.close(r)                             # w stays open until we exit
 
@@ -525,24 +616,49 @@ def follow(path):
 
 # ---------------------------------------------------------------- the workspace
 
+def workspace(path):
+    """The workspace file at path, parsed, or None if it is not one: a JSON
+    object with a "folders" list. VS Code's whole-line // comments and
+    trailing commas are allowed."""
+    try:
+        with open(path) as fh:
+            text = fh.read()
+        text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
+        text = re.sub(r',(\s*[}\]])', r'\1', text)
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('folders'), list) else None
+
+
 def load(target):
-    """(title, folders, home). A folder shows its contents (folders None);
-    a VS Code style workspace .json shows only the folders it lists, by name,
-    their paths relative to the file. home is where the panes start."""
+    """(title, folders, home) for a folder or a workspace file. A folder shows
+    its contents (folders None); a workspace only the folders it lists, by
+    name, their paths relative to the file. home is where the panes start."""
     target = os.path.abspath(os.path.expanduser(target))
     if os.path.isdir(target):
         return os.path.basename(target.rstrip('/')) + '/', None, target
-    with open(target) as fh:
-        text = fh.read()
-    text = re.sub(r'^\s*//.*$', '', text, flags=re.M)      # VS Code allows comments
-    text = re.sub(r',(\s*[}\]])', r'\1', text)            # and trailing commas
     base = os.path.dirname(target)
     folders = []
-    for f in json.loads(text).get('folders', []):
+    for f in (workspace(target) or {}).get('folders', []):
+        if not isinstance(f, dict) or not isinstance(f.get('path'), str):
+            continue                        # e.g. VS Code's remote "uri" entries
         path = os.path.normpath(os.path.join(base, os.path.expanduser(f['path'])))
         folders.append((f.get('name') or os.path.basename(path), path))
     title = os.path.splitext(os.path.basename(target))[0]
     return title, folders, folders[0][1] if folders else base
+
+
+def repo_top(d):
+    """The top of the git repository holding folder d (the nearest folder
+    with a .git: a folder, or a file in a worktree); d itself outside any."""
+    up = d
+    while True:
+        if os.path.exists(os.path.join(up, '.git')):
+            return up
+        if os.path.dirname(up) == up:
+            return d
+        up = os.path.dirname(up)
 
 
 # ---------------------------------------------------------------- the tree
@@ -603,6 +719,10 @@ class Tree:
             self.tops = None                # the folder's own contents
             self.names = {}
         self.bounds = self.tops or [self.home]
+        # a folder of repositories, not one itself: its loose files are
+        # clutter, so its top shows folders only
+        self.collection = not self.tops and not os.path.exists(os.path.join(self.home, '.git')) \
+            and any(os.path.exists(os.path.join(self.home, n, '.git')) for n in os.listdir(self.home))
         self.open = set(self.tops or [])
         self.dim = set()                    # paths git ignores, drawn faint
         self.sel = 0
@@ -636,8 +756,7 @@ class Tree:
         self.dim = set()
 
         def walk(d, depth):
-            # the workspace level holds only folders: its loose files are clutter
-            for p in self.children(d, dirs_only=depth == 0):
+            for p in self.children(d, dirs_only=depth == 0 and self.collection):
                 rows.append((p, depth))
                 if p in self.open:
                     walk(p, depth + 1)
@@ -648,6 +767,8 @@ class Tree:
                     walk(p, 1)
         else:
             walk(self.home, 0)
+        # a listed folder that is not there: shown faint, does nothing
+        self.dim.update(p for p in self.tops or [] if not os.path.isdir(p))
         self.rows = rows
         self.sel = max(0, min(self.sel, len(rows) - 1))
 
@@ -657,6 +778,17 @@ class Tree:
     def toggle(self, p):
         self.open.symmetric_difference_update({p})
         self.refresh()
+
+    def reveal(self, path):
+        """Open the folders down to path and select it."""
+        d = os.path.dirname(path)
+        while any(d == b or d.startswith(b + os.sep) for b in self.bounds):
+            self.open.add(d)
+            d = os.path.dirname(d)
+        self.refresh()
+        for i, (p, _) in enumerate(self.rows):
+            if p == path:
+                self.sel = i
 
     def where(self):
         """The repo holding the selection (its top, where .git is);
@@ -713,6 +845,24 @@ NAMED = {'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left', 'H': 'home', 'F': 'e
          '1~': 'home', '4~': 'end', '5~': 'pgup', '6~': 'pgdn'}
 
 
+def keys_in(data):
+    """What terminal input data holds: names ('up', 'enter', ...), characters,
+    or ('mouse', button, row) for presses (SGR reports; releases dropped)."""
+    out = []
+    for m in KEYS.finditer(data):
+        s = m.group(0)
+        if m.group(1):
+            if m.group(4) == 'M':
+                out.append(('mouse', int(m.group(1)), int(m.group(3))))
+        elif s.startswith('\x1b') and len(s) > 2:
+            out.append(NAMED.get(s[2:], NAMED.get(s[-1], '')))
+        elif s in '\r\n':
+            out.append('enter')
+        else:
+            out.append(s)
+    return out
+
+
 class Screen:
     """The tree's terminal: raw keys, the alternate screen, mouse reports
     (SGR: press, release, wheel), the cursor hidden; all put back on exit."""
@@ -738,27 +888,14 @@ class Screen:
         return s.columns, s.lines
 
     def events(self, timeout):
-        """What came in within timeout seconds: names ('up', 'enter', ...),
-        characters, or ('mouse', button, row) for presses."""
+        """What came in within timeout seconds (keys_in)."""
         try:
             if not select.select([self.fd], [], [], timeout)[0]:
                 return []
             data = os.read(self.fd, 4096).decode('utf-8', 'replace')
         except InterruptedError:            # a resize
             return []
-        out = []
-        for m in KEYS.finditer(data):
-            s = m.group(0)
-            if m.group(1):
-                if m.group(4) == 'M':       # presses only; releases ignored
-                    out.append(('mouse', int(m.group(1)), int(m.group(3))))
-            elif s.startswith('\x1b') and len(s) > 2:
-                out.append(NAMED.get(s[2:], NAMED.get(s[-1], '')))
-            elif s in '\r\n':
-                out.append('enter')
-            else:
-                out.append(s)
-        return out
+        return keys_in(data)
 
 
 def measure_cell():
@@ -773,7 +910,7 @@ def measure_cell():
         kc('set-user-vars', match='var:role=tree', var=[f'cell={xp // cols}x{yp // rows}'])
 
 
-def run_tree(target):
+def run_tree(target, first=None):
     t = Tree(target)
     with Screen() as scr:
         laid_out, started = False, time.time()
@@ -795,6 +932,9 @@ def run_tree(target):
                 if build(t.home) and layout():
                     laid_out = True
                     kc('focus-window', match='var:role=tree')
+                    if first:                   # alley FILE: shown and opened
+                        t.reveal(first)
+                        open_file(first)
             if not evs and now - last_scan > 2:     # see files made meanwhile
                 t.refresh()
                 last_scan = now
@@ -817,7 +957,7 @@ def run_tree(target):
                     p = t.current()
                     if os.path.isdir(p):
                         t.toggle(p)
-                    elif k == 'enter':
+                    elif k == 'enter' and os.path.isfile(p):
                         open_file(p)
                 elif k in ('left', 'h'):
                     p = t.current()
@@ -849,7 +989,7 @@ def run_tree(target):
                             p = t.current()
                             if os.path.isdir(p):
                                 t.toggle(p)
-                            else:
+                            elif os.path.isfile(p):
                                 open_file(p)
             if t.sel != before:
                 moved_at = now
@@ -859,12 +999,17 @@ def run_tree(target):
                     sent = t.where()
 
 
+# where kitty's own installer puts it (Linux, macOS)
+KITTY_PLACES = ('~/.local/kitty.app/bin/kitty', '/Applications/kitty.app/Contents/MacOS/kitty')
+
+
 def kitty_exe():
     """kitty itself: this python when it is kitty's own, else on PATH or in
     its macOS app."""
     if os.path.basename(sys.executable).startswith('kitty'):
         return sys.executable
-    return shutil.which('kitty') or '/Applications/kitty.app/Contents/MacOS/kitty'
+    return shutil.which('kitty') or next(
+        (k for k in KITTY_PLACES if os.access(os.path.expanduser(k), os.X_OK)), 'kitty')
 
 
 def user_kitty_conf():
@@ -880,21 +1025,27 @@ def user_kitty_conf():
 
 
 def open_alley(target):
-    """Write the session and become kitty: tree | ai over term (the tree adds
+    """Open target (docs/workspace.md): write the session and become kitty:
+    tree | ai over term (the tree adds
     the other AI panes, build). Nothing in it ends for good: the tree comes
     back if it fails, an AI pane goes AI -> shell -> AI, a terminal gets a new
     shell after exit."""
     target = os.path.realpath(os.path.expanduser(target))
+    if not os.path.exists(target):
+        sys.exit(f'alley: {target}: no such file or folder')
+    first = None                            # a file to open once the panes are up
+    if os.path.isfile(target) and workspace(target) is None:
+        first, target = target, repo_top(os.path.dirname(target))
     _, _, home = load(target)
-    kitty = kitty_exe()
-    if not os.access(kitty, os.X_OK):
+    kitty = os.path.expanduser(kitty_exe())
+    if not shutil.which(kitty):
         sys.exit('alley: kitty not found')
     ai = os.environ.setdefault('ALLEY_AI', 'claude')
     os.environ['ALLEY_DIR'] = HERE          # kitty.conf's keys find us by it
     # exec keeps our pid, so kitty's will be this one: its socket's name
     os.environ['ALLEY_SOCKET'] = f'unix:/tmp/alley-{os.getpid()}'
     q = shlex.quote
-    tree = ' '.join(q(x) for x in me('tree', target))
+    tree = ' '.join(q(x) for x in me('--tree', target, *([first] if first else [])))
     session = os.path.join(tempfile.gettempdir(), f'alley-{os.getpid()}.session')
     with open(session, 'w') as fh:
         fh.write(f'layout splits\ncd {home}\n'
@@ -915,15 +1066,17 @@ def open_alley(target):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
-    if cmd == 'tree':
+    if cmd == '--tree':
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # ctrl-c never ends the tree
-        run_tree(sys.argv[2] if len(sys.argv) > 2 else os.getcwd())
-    elif cmd == 'key':
+        run_tree(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    elif cmd == '--key':
         key(sys.argv[2])
-    elif cmd == 'layout':
+    elif cmd == '--layout':
         layout()
-    elif cmd == 'viewer':
+    elif cmd == '--viewer':
         viewer(os.path.abspath(sys.argv[2]))
+    elif cmd == '--image':
+        show_images(os.path.abspath(sys.argv[2]), listen=False)
     elif cmd in ('-h', '--help'):
         print(__doc__)
     else:

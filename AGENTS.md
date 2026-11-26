@@ -1,0 +1,59 @@
+# AGENTS.md
+
+For anyone, person or agent, changing Alley. Read [README.md](README.md) and
+[docs/design.md](docs/design.md) first.
+
+## Files
+
+| file | |
+|---|---|
+| `alley` | the launcher, POSIX sh: finds a python, runs `alley.py` |
+| `alley.py` | everything else: opening, the tree, the panes, the keys |
+| `kitty.conf` | laid over the user's own; the keys call `alley --key` |
+| `install.sh` | `make install`'s work |
+| `Makefile` | `help`, `install`, `uninstall`, `run`, `test` |
+| `tests/` | `test_logic.py` without kitty; `test_kitty.py` in a real kitty |
+| `docs/` | usage, workspace, design |
+
+## Rules
+
+- **Only kitty is required.** `alley.py` uses the python standard library
+  alone, and must run on kitty's built-in python (`kitty +launch`) as well as
+  any `python3`: no curses, no third-party modules. Shell scripts are POSIX
+  sh. Anything else (an editor, git, the AI command) is optional, with a
+  fallback when absent.
+- **Linux and macOS.** No `/proc`, no GNU-only flags (`readlink -f`, `sed -i`
+  without a suffix), no `setsid` command. On macOS, `/usr/bin/python3` and
+  `/usr/bin/git` are stubs until Xcode's tools are installed: never call them
+  unchecked.
+- **kitty 0.32 and later.** Use only remote-control commands and options 0.32
+  has. Messages carry the version `[0, 14, 2]`, as kitty refuses clients newer
+  than itself.
+- **Panes move once.** A change and its resizes go to kitty in one `burst`,
+  planned by `plan()` on the split tree as it will be. Never resize step by
+  step.
+- **The three panes stay.** The tree is never closed or split; the last AI pane
+  and the last terminal are never closed.
+- **Plain code.** One function, one job; a new kind of pane is a role and a
+  rule in `plan()`, not branches everywhere. Comments say why. Nothing left
+  unused.
+
+## Docs
+
+Each fact lives in one place: how to use it in `docs/usage.md`, what a target
+opens in `docs/workspace.md`, how it works in `docs/design.md`. A change that
+makes a doc untrue mends it in the same commit.
+
+## Checking a change
+
+`make test` before every commit; `kitty +launch tests/run.py` too when the
+change touches what kitty's built-in python runs. A new behaviour gets its
+test: logic in `test_logic.py`; what only a real kitty shows in
+`test_kitty.py`, which starts a throwaway Alley (shells in the AI panes),
+drives it through its socket and by typing into the tree (`send-text`; a click
+on row `y` is `\x1b[<0;5;<y>M`), and counts the layouts a change passes
+through: one, never one in between.
+
+By hand, the same way: `ALLEY_AI=sh ./alley <folder> &`, then from python
+`KITTY_LISTEN_ON=unix:/tmp/alley-<its pid>` and `import alley`. Stop it by its
+own pid; never kill kitty processes by name, the user's own are running.

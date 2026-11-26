@@ -1,7 +1,8 @@
 #!/bin/sh
-# alley [TARGET]: open Alley on TARGET (a folder, or a VS Code style workspace
-# .json; default the current folder). Also the way in for alley.py's own
-# commands (tree, key, viewer, layout), as the session and kitty.conf use it.
+# alley [TARGET]: open Alley on TARGET (a folder, a workspace
+# file, any other file; default the current folder: docs/workspace.md). Also
+# the way in for alley.py's own commands (--tree, --key ...), and --run FILE
+# runs a python file on the same python (make test).
 # Needs only kitty: a real python3 is used when there is one (it starts a little
 # quicker), else kitty's own built-in python. POSIX sh: Linux and macOS alike.
 self=$0
@@ -16,8 +17,16 @@ py=$(command -v python3 2>/dev/null)
 if [ "$(uname)" = Darwin ] && [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
   py=
 fi
-[ -n "$py" ] && exec "$py" "$here/alley.py" "$@"
+script=$here/alley.py
+if [ "$1" = --run ]; then             # alley --run FILE: a python file on this python
+  script=$2
+  shift 2
+fi
+[ -n "$py" ] && exec "$py" "$script" "$@"
 
-kitty=$(command -v kitty 2>/dev/null || echo /Applications/kitty.app/Contents/MacOS/kitty)
-[ -x "$kitty" ] || { echo "alley: kitty not found" >&2; exit 1; }
-exec "$kitty" +launch "$here/alley.py" "$@"
+for kitty in "$(command -v kitty 2>/dev/null)" "$HOME/.local/kitty.app/bin/kitty" \
+             /Applications/kitty.app/Contents/MacOS/kitty; do
+  [ -x "$kitty" ] && exec "$kitty" +launch "$script" "$@"
+done
+echo "alley: kitty not found; make install (or sh install.sh) installs it" >&2
+exit 1
