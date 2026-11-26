@@ -44,7 +44,7 @@ class InKitty(unittest.TestCase):
         png(os.path.join(d, 'repo', 'red.png'), 64, 48, (180, 40, 40))
         png(os.path.join(d, 'repo', 'blue.png'), 48, 64, (40, 60, 180))
         cls.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), os.path.join(d, 'repo')],
-                                     env=dict(os.environ, ALLEY_AI='sh'),
+                                     env=dict(os.environ, ALLEY_AI='sh', ALLEY_DEBUG='1'),  # stays: its pid is kitty's
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.environ['KITTY_LISTEN_ON'] = f'unix:/tmp/alley-{cls.kitty.pid}'
         end = time.time() + 15

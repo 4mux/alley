@@ -14,7 +14,8 @@ something simpler, the reason is noted.
    file, sets `ALLEY_DIR` (its folder), `ALLEY_SOCKET` and `ALLEY_AI`, and
    replaces itself with kitty: the user's own `kitty.conf`, then the repo's.
    exec keeps the pid, so kitty's socket, `/tmp/alley-<kitty pid>`, is known
-   before kitty starts.
+   before kitty starts. Unless `ALLEY_DEBUG` is set, it first forks away from
+   the shell, which gets its prompt back, with kitty's log sent nowhere.
 3. The session opens three panes: the tree, one AI pane, one terminal. Each
    runs in a loop, so nothing in it ends for good.
 4. The tree measures its cell in pixels, adds AI panes up to `AI_PANES` (one),

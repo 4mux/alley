@@ -54,6 +54,7 @@ drives it through its socket and by typing into the tree (`send-text`; a click
 on row `y` is `\x1b[<0;5;<y>M`), and counts the layouts a change passes
 through: one, never one in between.
 
-By hand, the same way: `ALLEY_AI=sh ./alley <folder> &`, then from python
+By hand, the same way: `ALLEY_DEBUG=1 ALLEY_AI=sh ./alley <folder> &` (with
+`ALLEY_DEBUG` it stays in the foreground, so its pid is kitty's), then from python
 `KITTY_LISTEN_ON=unix:/tmp/alley-<its pid>` and `import alley`. Stop it by its
 own pid; never kill kitty processes by name, the user's own are running.

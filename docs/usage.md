@@ -22,8 +22,9 @@ link; the `PATH` line stays.
     alley ~/code/main.c         # a file: its repository, the file open
     alley ~/work.json           # a workspace file
 
-What each opens: [workspace.md](workspace.md). `alley` returns when its window
-closes; `make run WS=... AI=...` starts it in the background instead.
+What each opens: [workspace.md](workspace.md). `alley` opens its window and
+gives the prompt back at once. `make run WS=... AI=...` does the same from the
+repo.
 
 ## Test
 
@@ -40,7 +41,7 @@ Environment variables, read when Alley starts:
 |---|---|---|
 | `ALLEY_AI` | `claude` | the command in the AI panes |
 | `ALLEY_EDITOR` | `nvim`, `vim` or `vi`, the first found | the editor panel's command; arguments allowed |
-| `ALLEY_DEBUG` | unset | set: failures to read kitty's state are printed |
+| `ALLEY_DEBUG` | unset | set: `alley` stays attached to the shell until its window closes, with kitty's log and failures to read kitty's state printed there |
 
 ## What it uses
 

@@ -1026,10 +1026,10 @@ def user_kitty_conf():
 
 def open_alley(target):
     """Open target (docs/workspace.md): write the session and become kitty:
-    tree | ai over term (the tree adds
-    the other AI panes, build). Nothing in it ends for good: the tree comes
-    back if it fails, an AI pane goes AI -> shell -> AI, a terminal gets a new
-    shell after exit."""
+    tree | ai over term (the tree adds any other AI panes, build). Nothing in
+    it ends for good: the tree comes back if it fails, an AI pane goes AI ->
+    shell -> AI, a terminal gets a new shell after exit. The shell that ran
+    alley gets its prompt back at once, unless ALLEY_DEBUG is set."""
     target = os.path.realpath(os.path.expanduser(target))
     if not os.path.exists(target):
         sys.exit(f'alley: {target}: no such file or folder')
@@ -1040,6 +1040,15 @@ def open_alley(target):
     kitty = os.path.expanduser(kitty_exe())
     if not shutil.which(kitty):
         sys.exit('alley: kitty not found')
+    if not os.environ.get('ALLEY_DEBUG'):
+        # like any app: the prompt back at once, and kitty's log (notes on
+        # codes the programs in the panes send) kept out of that shell
+        if os.fork():
+            os._exit(0)
+        os.setsid()
+        fd = os.open(os.devnull, os.O_RDWR)
+        for i in (0, 1, 2):
+            os.dup2(fd, i)
     ai = os.environ.setdefault('ALLEY_AI', 'claude')
     os.environ['ALLEY_DIR'] = HERE          # kitty.conf's keys find us by it
     # exec keeps our pid, so kitty's will be this one: its socket's name
