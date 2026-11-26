@@ -1,37 +1,23 @@
-#!/usr/bin/env bash
-# alley [TARGET]  - open Alley (Alley Kitty): the tree | 3 AI panes side by side
-#   over a terminal that follows the tree. TARGET is a folder, or a VS Code style
-#   workspace .json (only the folders it lists); default the current folder.
-# ALLEY_AI=cmd sets what runs in the AI panes (default: claude).
-# Linux and macOS: no readlink -f (old macOS lacks it), kitty found in its .app.
-real() { python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$1"; }
+#!/bin/sh
+# alley [TARGET]: open Alley on TARGET (a folder, or a VS Code style workspace
+# .json; default the current folder). Also the way in for alley.py's own
+# commands (tree, key, viewer, layout), as the session and kitty.conf use it.
+# Needs only kitty: a real python3 is used when there is one (it starts a little
+# quicker), else kitty's own built-in python. POSIX sh: Linux and macOS alike.
+self=$0
+while [ -L "$self" ]; do                # find the real file behind any symlink
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P)
 
-here="$(dirname "$(real "$0")")"
-target="$(real "${1:-$PWD}")"
-home="$(python3 "$here/alley.py" home "$target")" || exit 1
-ai="${ALLEY_AI:-claude}"
-session="${TMPDIR:-/tmp}/alley-$$.session"
-export ALLEY_AI="$ai"      # the tree starts the other AI panes with it
-export ALLEY_DIR="$here"   # kitty.conf's keys find alley.py by it
+py=$(command -v python3 2>/dev/null)
+# macOS's /usr/bin/python3 is a stub that asks to install Xcode's tools
+if [ "$(uname)" = Darwin ] && [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
+  py=
+fi
+[ -n "$py" ] && exec "$py" "$here/alley.py" "$@"
 
-kitty="$(command -v kitty || echo /Applications/kitty.app/Contents/MacOS/kitty)"
+kitty=$(command -v kitty 2>/dev/null || echo /Applications/kitty.app/Contents/MacOS/kitty)
 [ -x "$kitty" ] || { echo "alley: kitty not found" >&2; exit 1; }
-export PATH="$(dirname "$kitty"):$PATH"   # kitten sits beside kitty; the panes need it
-
-conf=()
-[ -f "$HOME/.config/kitty/kitty.conf" ] && conf+=(--config "$HOME/.config/kitty/kitty.conf")
-conf+=(--config "$here/kitty.conf")
-
-# tree | ai over term; the tree adds two more AI panes beside it (alley.py build)
-{
-  echo "layout splits"
-  echo "cd $home"
-  # nothing here ends for good: the tree restarts if it fails, the AI pane goes
-  # AI -> shell -> AI, the terminal gets a new shell after exit
-  printf 'launch --var role=tree --title Alley sh -c %q\n' "while :; do python3 '$here/alley.py' tree '$target'; sleep 1; done"
-  printf 'launch --var role=ai --location=vsplit sh -c %q\n' "while :; do $ai; \"\$SHELL\"; done"
-  printf 'launch --var role=term --location=hsplit sh -c %q\n' 'while :; do "$SHELL" || sleep 1; done'
-} >"$session"
-
-( sleep 10; rm -f "$session" ) &
-exec "$kitty" "${conf[@]}" --title Alley --directory "$home" --session "$session"
+exec "$kitty" +launch "$here/alley.py" "$@"

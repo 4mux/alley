@@ -2,7 +2,7 @@
 # make run WS=~/work.json     a workspace file (VS Code style: folders, name, path)
 # make run WS=~/code          another folder
 # make run AI=bash            shells in place of claude
-# Linux and macOS (nohup, not setsid: macOS has no setsid).
+# A convenience only: ./alley needs no make (macOS has none without Xcode's tools).
 WS ?= $(PWD)
 AI ?= claude
 
