@@ -49,8 +49,8 @@ a file. The format is VS Code's:
 - An entry without a string `path` (VS Code's remote `uri` entries, for one)
   is skipped.
 - A `path` that does not exist is listed, drawn faint, and does nothing.
-- The folders appear in the file's order, opened. With none, the panes start in
-  the file's folder.
+- The folders appear in the file's order, collapsed. With none, the panes start
+  in the file's folder.
 - The tree's title is the file's name without its extension.
 
 Beyond JSON, two things VS Code allows:

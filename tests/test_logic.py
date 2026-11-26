@@ -114,6 +114,11 @@ class TreeRules(Folder):
         t.reveal(self.p('repo', 'src', 'main.c'))
         self.assertEqual(t.where(), self.p('repo'))
 
+    def test_workspace_starts_collapsed(self):
+        write(self.p('a', 'inner.txt'))
+        f = write(self.p('w.json'), '{"folders": [{"path": "a"}]}')
+        self.assertEqual(self.names(alley.Tree(f)), ['a'])
+
     def test_workspace_folder_missing_is_faint(self):
         os.makedirs(self.p('a'))
         f = write(self.p('w.json'), '{"folders": [{"path": "a"}, {"path": "gone"}]}')

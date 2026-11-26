@@ -726,7 +726,7 @@ class Tree:
         # clutter, so its top shows folders only
         self.collection = not self.tops and not os.path.exists(os.path.join(self.home, '.git')) \
             and any(os.path.exists(os.path.join(self.home, n, '.git')) for n in os.listdir(self.home))
-        self.open = set(self.tops or [])
+        self.open = set()                   # everything starts collapsed
         self.dim = set()                    # paths git ignores, drawn faint
         self.sel = 0
         self.top = 0
