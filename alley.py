@@ -611,9 +611,11 @@ def follow(path):
         if os.path.basename(cmd).lstrip('-') not in SHELLS:
             return False
     q = "'" + path.replace("'", "'\\''") + "'"
-    # end, space, ctrl-u: clears whatever was half typed. Bash rings its bell
-    # at ctrl-u on an empty line, hence the space.
-    kc('send-text', match=f"id:{f['id']}", data='text:\x05 \x15cd -- ' + q + '\r')
+    # end, space, ctrl-u: clears whatever was half typed (bash rings its bell
+    # at ctrl-u on an empty line, hence the space). The cd starts with a space,
+    # which keeps it out of bash's history; ctrl-l after it clears the screen,
+    # so moving about the tree leaves no trail of cds
+    kc('send-text', match=f"id:{f['id']}", data='text:\x05 \x15 cd -- ' + q + '\r\x0c')
     return True
 
 

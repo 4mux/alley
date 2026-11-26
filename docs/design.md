@@ -96,7 +96,8 @@ ignores is asked once per folder and again when the folder changes.
 
 The terminal follows the selection 0.25 s after it stops moving, only when its
 foreground process is a shell, by typing end, space, ctrl-u (bash rings at
-ctrl-u on an empty line) and `cd -- '<folder>'`.
+ctrl-u on an empty line), ` cd -- '<folder>'` and ctrl-l, which clears the
+screen. The leading space keeps the cd out of bash's history.
 
 ## The editor panel
 

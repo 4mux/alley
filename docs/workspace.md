@@ -74,4 +74,6 @@ Files that git ignores are drawn faint, when git is installed.
 The bottom terminal follows the tree's selection to the top of the git
 repository holding it, looking no higher than the workspace folder it is in.
 Outside any repository, it goes to the selected folder, or a selected file's
-folder.
+folder. Each move clears the terminal's screen, and the `cd` stays out of the
+shell's history: in bash with `HISTCONTROL` holding `ignorespace` (Ubuntu's
+default `ignoreboth` does), in zsh with `setopt HIST_IGNORE_SPACE`.

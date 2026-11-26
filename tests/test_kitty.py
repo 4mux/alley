@@ -180,6 +180,7 @@ class InKitty(unittest.TestCase):
         alley.kc('send-text', match='var:role=tree', data='text:gjG')
         time.sleep(1.2)
         self.assertEqual(alley.find(self.st(), 'term')[0]['cwd'], os.path.join(self.d, 'repo'))
+        self.assertNotIn('cd --', self.text('term'))       # the screen cleared after it
 
 
 if __name__ == '__main__':
