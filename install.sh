@@ -4,7 +4,7 @@
 #      into PREFIX/bin (default ~/.local/bin)
 #   2. `alley` linked there too, and that folder put on PATH in the shell's
 #      startup file if it is not there yet
-#   3. Alley's nvim: the one on PATH if 0.11.3 or later, else nvim's own
+#   3. Alley's nvim: the one on PATH if 0.12 or later, else nvim's own
 #      release, kept with Alley's; and its plugins (editor/init.lua)
 #   4. Python's language server: jedi-language-server, in an environment of
 #      Alley's own (editor/alley.lua)
@@ -53,14 +53,14 @@ case ":$PATH:" in
     ;;
 esac
 
-# Alley's nvim (editor/init.lua): 0.11.3 or later, as its plugins need. The
+# Alley's nvim (editor/init.lua): 0.12 or later, as it and its plugins need. The
 # nvim on PATH if new enough, else nvim's own release, kept with Alley's (not
 # on PATH: the user's own nvim stays as it is)
 alley=${XDG_DATA_HOME:-$HOME/.local/share}/alley
 nvim_new_enough() {
   set -- $("$1" --version 2>/dev/null |
     sed -n '1s/^NVIM v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\).*/\1 \2 \3/p')
-  [ "${1:-0}" -gt 0 ] || [ "${2:-0}" -gt 11 ] || { [ "${2:-0}" -eq 11 ] && [ "${3:-0}" -ge 3 ]; }
+  [ "${1:-0}" -gt 0 ] || [ "${2:-0}" -ge 12 ]
 }
 if [ -x "$alley/nvim/bin/nvim" ] && nvim_new_enough "$alley/nvim/bin/nvim"; then
   echo "nvim: found ($alley/nvim/bin/nvim)"
@@ -83,13 +83,14 @@ else
     mv "$alley/$release" "$alley/nvim"
     echo "nvim: $alley/nvim/bin/nvim"
   else
-    echo "nvim: none for $(uname) $(uname -m); the editor panel uses vim or vi"
+    echo "nvim: none for $(uname) $(uname -m); the editor pane uses vim or vi, with no tree"
   fi
 fi
 
 # Alley's nvim plugins, at fixed releases, in its own pack folder, where it
-# loads them by itself (NVIM_APPNAME=alley-nvim): mini.nvim for the finder
-# and the search, nvim-lspconfig for the language servers
+# loads them by itself (NVIM_APPNAME=alley-nvim): mini.nvim for the finder,
+# the search, git and icons; nvim-lspconfig for the language servers;
+# nvim-tree for the tree
 pack=${XDG_DATA_HOME:-$HOME/.local/share}/alley-nvim/site/pack/alley/start
 git=$(command -v git || true)
 # macOS's /usr/bin/git is a stub until Xcode's tools are installed
@@ -107,6 +108,7 @@ if [ -n "$git" ]; then
   mkdir -p "$pack"
   plugin mini.nvim https://github.com/nvim-mini/mini.nvim v0.18.0
   plugin nvim-lspconfig https://github.com/neovim/nvim-lspconfig v2.13.0
+  plugin nvim-tree.lua https://github.com/nvim-tree/nvim-tree.lua nvim-tree-v1.19.0
 else
   echo "nvim plugins: off, no git (macOS: xcode-select --install); no finder or search"
 fi

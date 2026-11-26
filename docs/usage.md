@@ -12,12 +12,12 @@
    `make install PREFIX=...`. If that folder is not on `PATH`, adds it in the
    shell's startup file: `~/.zshrc`; `~/.bashrc` (Linux) or `~/.bash_profile`
    (macOS); else `~/.profile`.
-3. Gives Alley its nvim: the `nvim` on `PATH` if it is 0.11.3 or later, else
+3. Gives Alley its nvim: the `nvim` on `PATH` if it is 0.12 or later, else
    nvim's own latest release, kept in `~/.local/share/alley/nvim` (not on
-   `PATH`: the user's own nvim stays as it is). And its two plugins, at fixed
-   releases, with `git`: mini.nvim (the finder, the search) and
-   nvim-lspconfig (the language servers), in its own folder,
-   `~/.local/share/alley-nvim`.
+   `PATH`: the user's own nvim stays as it is). And its plugins, at fixed
+   releases, with `git`: nvim-tree (the tree), mini.nvim (the finder, the
+   search, git) and nvim-lspconfig (the language servers), in its own
+   folder, `~/.local/share/alley-nvim`.
 4. For Python's language server, installs `jedi-language-server` in an
    environment of Alley's own, `~/.local/share/alley/venv`, with the `python3`
    there is: nothing lands in the system's python. Without a `python3` (macOS:
@@ -49,11 +49,7 @@ closed (it is saved every 5 seconds, so the last few may be missed):
 
 - the AI panes, as many, each in its folder and, with claude, carrying on
   its own conversation;
-- the terminals, as many, each in the folder it was in (not what was on its
-  screen, nor what ran there);
-- the editor panel with the files it had open, the one in front first (with
-  an editor other than nvim, the last file opened from the tree);
-- the tree's open folders, its selection, and dot-files shown or not.
+- the editor with the files it had open, the one in front first.
 
 What no longer exists is left out. The sessions are kept in
 `~/.local/state/alley` (`$XDG_STATE_HOME/alley`); deleting a file there starts
@@ -75,7 +71,8 @@ Environment variables, read when Alley starts:
 | variable | default | |
 |---|---|---|
 | `ALLEY_AI` | `claude` | the command in the AI panes |
-| `ALLEY_EDITOR` | `nvim`, `vim` or `vi`, the first found, set up by Alley | the editor panel's command, run as it is; arguments allowed |
+| `ALLEY_EDITOR` | Alley's nvim, with the tree (else `vim` or `vi`) | the editor pane's command, run as it is (no tree); arguments allowed |
+| `ALLEY_TREE_WIDTH` | `40` | the tree's width in columns (20 at least) |
 | `ALLEY_START_AS` | `maximized` | how the window starts: `maximized`, `normal`, `fullscreen`, `minimized` or `hidden` (the tests' choice: out of sight, and never taking the focus) |
 | `ALLEY_DEBUG` | unset | set: `alley` stays attached to the shell until its window closes, with kitty's log and failures to read kitty's state printed there |
 
@@ -86,8 +83,8 @@ Only kitty is required. The rest is used when present:
 | | present | absent |
 |---|---|---|
 | `python3` | runs Alley | kitty's built-in python runs it |
-| `nvim` | the editor (Alley's own, from `make install`): files handed to it by its socket, tabs, the finder and the search, language servers | `vim`, then `vi`: the file is typed in as `:e`; no finder or search |
-| `git` | changes shown in the tree; ignored files drawn faint; the editor's plugins installed | neither; no finder or search |
+| `nvim` (Alley's own, from `make install`) | the editor, with the tree, tabs, the finder and the search, language servers | `vim`, then `vi`, with no tree: a file opened from elsewhere does not reach them |
+| `git` | the editor's plugins installed (the tree among them); changes shown in the tree and the editor | none of those |
 | `rg` (ripgrep) | the search as you type, anywhere | as you type in a git repository; elsewhere, asked first |
 | a language's server (`clangd`, `rust-analyzer`, `gopls`, `typescript-language-server`, `lua-language-server`, `bash-language-server`; Python's from `make install`) | go to definition in that language | none there |
 | `ALLEY_AI`'s command | runs in the AI panes | the panes drop to a shell |
@@ -98,24 +95,39 @@ install them.
 
 ## The panes
 
-- **Tree**, left, full height. What git sees changed is drawn in colour with
-  git's letter at the right edge: `M` changed and `R` renamed (cyan), `A`
-  added and `?` untracked (green), `D` deleted and `U` in conflict (red);
-  inside an untracked folder, everything is `?`. A folder holding a change is
-  cyan with a `●`. A repository is bold: green when clean, cyan with a `●`
-  when not. Ignored files are grey.
-- **AI panes**, right, side by side; one at the start.
-- **Terminals**, along the bottom; the oldest follows the tree's selection
-  ([workspace.md](workspace.md#where-the-terminal-goes)) while it sits at a
-  bare shell prompt. In bash and zsh the prompt is the repository's name in
-  cyan, its branch in white, then `$` (outside a repository, the folder's
-  name), set after the user's own `~/.bashrc` or `~/.zshrc`; other shells keep
-  their own.
-- **Editor panel**, beside the tree, opened by a file and closed by quitting the
-  editor; opening a file puts the focus on it. One at a time: another file
-  opens in the same panel. An image (png, jpg, gif, webp, bmp, tiff) is shown
-  there instead, drawn by kitty, until q, Esc or Enter; with the editor open,
-  it shows over the editor, and the key returns to it.
+- **Editor**, left, full height: Alley's nvim, the tree on its left over a
+  terminal. With the tree alone it is 40 columns wide; opening a file widens
+  it, the file full height beside the tree and as wide as a column of AI
+  panes, and closing the last narrows it again. The tree shows the
+  workspace's folder, follows the file in front, and leaves out dot-files and
+  what git ignores ([workspace.md](workspace.md)). Folders have yellow icons
+  and names in the text's colour; what git sees changed is coloured, git's
+  letter at the right edge: teal `M` changed (and a folder or repository
+  holding a change), green `A` staged, grey `?` untracked, red `D` deleted
+  or `U` in conflict, blue `R` renamed;
+  a click or Enter opens a file or a folder. An image (png, jpg, gif, webp,
+  bmp, tiff) opens as a file does, beside the tree in a tab of its own,
+  drawn by kitty and fitted to the room.
+- **AI panes**, right, full height, side by side up to three; one at the
+  start. More go under them, filling a second row from the left (the 4th
+  under the 1st, the 5th under the 2nd), then a third.
+- **Terminal**, under the tree, inside the editor (nvim's own terminal),
+  starting in the workspace's folder: a click moves to it, and typing goes
+  to the shell; ctrl+\ ctrl+n stops that, to scroll or copy. `exit` starts a
+  new shell. It follows the tree: a quarter of a second after the selection
+  stops, it goes to the top of the git repository holding it (no higher than
+  the workspace's folder it is in), or outside one to its folder, while it
+  sits at a bare prompt; the move clears its screen and stays out of the
+  shell's history (bash with `HISTCONTROL` holding `ignorespace`, as
+  Ubuntu's `ignoreboth` does; zsh with `setopt HIST_IGNORE_SPACE`). In bash and zsh the
+  prompt is the repository's name in cyan, its branch in white, then `$`
+  (outside a repository, the folder's name), set after the user's own
+  `~/.bashrc` or `~/.zshrc`; other shells keep their own. Two of git's short
+  forms come too, unless those files have them: `gst` (`git status`) and
+  `groh` (`git reset --hard @{u}`: back to the branch's upstream, the work
+  there thrown away).
+
+  The editor in detail:
 
   nvim in Alley is Alley's own: the user's nvim config, a distribution such as
   LazyVim, its plugins and history stay out (set `ALLEY_EDITOR` to run an
@@ -123,10 +135,9 @@ install them.
   theme, the language recognised from the file. The open files are tabs along
   its top: the one in front lit, `●` on one with changes not saved, a file's
   folder shown where two share a name; a click on a tab goes to it, on its `×`
-  closes it (asking first if it has changes; the last one closes the panel);
-  ctrl+pageup and ctrl+pagedown go to the tab before and after. The tree
-  follows it: going to another file of the workspace, by a jump or otherwise,
-  selects it in the tree. In a file whose language has a server installed
+  closes it (asking first if it has changes; the last one leaves the tree
+  alone); ctrl+pageup and ctrl+pagedown go to the tab before and after. In a
+  file whose language has a server installed
   (Python's comes with `make install`; others: [What it uses](#what-it-uses)),
   ctrl+click or `gd` on a name goes to where it is defined, in this file or
   another, and ctrl+o comes back; holding ctrl, the mouse underlines the names
@@ -135,55 +146,76 @@ install them.
   too. macOS: cmd+click cannot do it; terminals tell programs of shift, alt
   and ctrl only.
 
-  vim keeps the user's vimrc, with line numbers and Alley's colours unless it
-  says otherwise; vi runs as it is.
+  Git, in nvim: a file's changes against what git has staged show on its
+  line numbers as they are made (green added, cyan changed, red where lines
+  went); `]h` and `[h` move between them, `ghgh` stages the one under the
+  cursor, `gHgh` undoes it. Space, then g, and a menu lists the rest:
+
+  | keys | |
+  |---|---|
+  | space g d | the changes, shown inline (again: hidden) |
+  | space g b | who wrote each line, beside the file |
+  | space g l | the history of the line under the cursor, or of the lines selected |
+  | space g h | the history of this file |
+  | space g p | this file as it was one commit ago |
+  | space g s | the commit under the cursor (in the blame or a history): its changes |
+
+  `:Git` runs any git command in the file's repository, its output in a
+  split (`:Git diff`, `:Git commit`: the message in a buffer, saved and
+  closed to commit).
+
+  With `ALLEY_EDITOR` set, or no nvim, the editor pane runs that, with no
+  tree; vim keeps the user's vimrc, with line numbers and Alley's colours
+  unless it says otherwise; vi runs as it is.
 
 The window has Alley's own theme: its colours are in `kitty.conf` (laid over
-the user's own, for Alley's window only), the tree's in `alley.py` (`THEME`).
+the user's own, for Alley's window only), the editor's in `editor/alley.vim`.
 Its lines are 40% taller than the font (`modify_font cell_height` there).
 
 After any change, the window's own size too (another monitor, unmaximized,
-the font's size), the panes take these sizes: the tree 34 columns; the editor
-panel 55% of the rest; the terminals 30% of the height; panes side by side
-share equally.
+the font's size), the panes take these sizes: the editor 40 columns, with a
+file open as much again as a column of AI panes; the terminal 30% of the
+height under the tree; panes side by side, or one above another, share
+equally.
 
-The tree is never closed or split, and the last AI pane and the last terminal
-are never closed: the close key does nothing there. `exit` never closes a pane
-either: a terminal starts a new shell, an AI pane goes AI, shell, AI.
+The editor pane is never closed or split (the close key closes its file in
+front, and nothing in its terminal), and the last AI pane is never closed:
+the close key does nothing there. `exit` never closes a pane either: an AI
+pane goes AI, shell, AI.
 
 ## Keys
 
-In the tree:
+In the tree (nvim-tree; `g?` lists all its keys):
 
 | key | |
 |---|---|
-| click, Enter, `l`, → | open or close a folder; click or Enter opens a file in the editor panel |
-| `h`, ← | close the folder, or go to the parent |
-| `j` `k`, ↓ ↑, wheel | move |
-| PgDn PgUp, `g` `G`, Home End | a page; the top, the bottom |
-| `.` | show dot-files |
-| `r` | look again, git included (after a `.gitignore` changes) |
-| `L` | every pane back to its size |
+| click, Enter, `o` | open a file beside the tree; open or close a folder |
+| `a` | a new file there (a name ending in `/`: a folder) |
+| `r` | rename |
+| `d` | delete |
+| `x` `c` `p` | cut, copy, paste |
+| `H` | dot-files shown or hidden |
+| `R` | look again |
 
 Anywhere:
 
 | key | |
 |---|---|
-| ctrl+shift+enter (macOS: cmd+enter) | a new pane after the last of the focused kind: an AI pane from an AI pane, else a terminal |
-| ctrl+w, ctrl+shift+w (macOS: cmd+w, shift+cmd+d) | close the focused pane; in the editor panel (nvim), the file in front, its tab, and the panel with the last one, asking first about changes not saved |
+| ctrl+shift+enter (macOS: cmd+enter) | in an AI pane, a new one where it goes |
+| ctrl+w, ctrl+shift+w (macOS: cmd+w, shift+cmd+d) | close the focused pane; in the editor, the file in front, its tab, asking first about changes not saved (the last: the tree alone) |
 | ctrl+shift+z | the focused pane full screen, and back |
 | ctrl+shift+0 | every pane back to its size |
 | ctrl+alt+p | find a file of the workspace by name |
 | ctrl+alt+f | search the workspace's files for a text |
 
 The finder (ctrl+alt+p) and the search (ctrl+alt+f) are the editor's own
-picker (mini.pick), floating in the editor panel, which opens for them when
-closed. The finder lists the files of the workspace's folder (the first, in
-a workspace of several), what git ignores left out; the search, the lines
+picker (mini.pick), floating in the editor. The finder lists the files of the
+workspace's folders (with several, only with `rg`; without it, all of the
+folder holding them), what git ignores left out; the search, the lines
 holding what is typed, as it is typed (with `rg`, or in a git repository;
 elsewhere it asks for the text first). Typing narrows the list; ↑ ↓ (or
-ctrl+n, ctrl+p) move; Enter opens the file, at the line for the search, and
-the tree follows; Esc leaves.
+ctrl+n, ctrl+p) move; Enter opens the file beside the tree, at the line for
+the search; Esc leaves.
 
 kitty's keys for moving panes (ctrl+shift+f, b, \`, l) are off. ctrl+w goes to
 kitty, not the program in the pane: in bash and most input boxes alt+backspace

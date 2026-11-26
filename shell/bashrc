@@ -24,4 +24,9 @@ __alley_prompt() {
   fi
 }
 PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__alley_prompt"
+
+# git's short forms, unless the user's own .bashrc has them: the state; and
+# back to the branch's upstream, the work here thrown away
+alias gst >/dev/null 2>&1 || alias gst='git status'
+alias groh >/dev/null 2>&1 || alias groh='git reset --hard @{u}'
 PS1='\[\e[36m\]${__alley_name}\[\e[0m\]${__alley_branch:+ \[\e[97m\](${__alley_branch})\[\e[0m\]} \$ '

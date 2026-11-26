@@ -51,6 +51,50 @@ highlight DiffAdd      guifg=#98c379 guibg=NONE
 highlight DiffChange   guifg=#e5c07b guibg=NONE
 highlight DiffDelete   guifg=#e06c75 guibg=NONE
 highlight DiffText     guifg=#1e1e1e guibg=#e5c07b
+" a file's changes on its line numbers (mini.diff), as the tree shows them
+highlight MiniDiffSignAdd    guifg=#98c379
+highlight MiniDiffSignChange guifg=#3ddbd9
+highlight MiniDiffSignDelete guifg=#e06c75
+" the tree (nvim-tree): names in the text's colour, the top one bright;
+" folders' icons and arrows yellow; lines joining entries to their folders
+" there, not in the way; the selected row lit. A name coloured by git: teal
+" changed (a folder: holding a change), green staged, grey untracked, red
+" deleted or in conflict, blue renamed, dim ignored; its letter at the right
+highlight NvimTreeRootFolder        guifg=#f2f2f2 gui=bold
+highlight NvimTreeFolderName        guifg=#d0d0d0
+highlight NvimTreeOpenedFolderName  guifg=#d0d0d0
+highlight NvimTreeEmptyFolderName   guifg=#d0d0d0
+highlight NvimTreeSymlinkFolderName guifg=#d0d0d0
+highlight NvimTreeFolderIcon        guifg=#dcb67a
+highlight NvimTreeFolderArrowClosed guifg=#dcb67a
+highlight NvimTreeFolderArrowOpen   guifg=#dcb67a
+highlight NvimTreeIndentMarker      guifg=#3c3c3c
+highlight NvimTreeCursorLine        guibg=#393939
+highlight NvimTreeGitDirtyIcon      guifg=#3ddbd9
+highlight NvimTreeGitStagedIcon     guifg=#98c379
+highlight NvimTreeGitNewIcon        guifg=#7c8495
+highlight NvimTreeGitDeletedIcon    guifg=#e06c75
+highlight NvimTreeGitMergeIcon      guifg=#e06c75
+highlight NvimTreeGitRenamedIcon    guifg=#61afef
+highlight NvimTreeGitIgnoredIcon    guifg=#5c6370
+
+" the terminal under the tree, in kitty's colours (kitty.conf)
+let g:terminal_color_0 = '#1e1e1e'
+let g:terminal_color_1 = '#ee5396'
+let g:terminal_color_2 = '#42be65'
+let g:terminal_color_3 = '#f2f2f2'
+let g:terminal_color_4 = '#3ddbd9'
+let g:terminal_color_5 = '#be95ff'
+let g:terminal_color_6 = '#3ddbd9'
+let g:terminal_color_7 = '#d0d0d0'
+let g:terminal_color_8 = '#4b4b4b'
+let g:terminal_color_9 = '#f175ab'
+let g:terminal_color_10 = '#67cb83'
+let g:terminal_color_11 = '#f4f4f4'
+let g:terminal_color_12 = '#63e2e0'
+let g:terminal_color_13 = '#cbaaff'
+let g:terminal_color_14 = '#63e2e0'
+let g:terminal_color_15 = '#d9d9d9'
 
 " the code
 highlight Comment      guifg=#6f6f6f gui=italic

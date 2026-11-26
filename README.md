@@ -1,10 +1,10 @@
 # Alley
 
 Alley (Alley Kitty) is an IDE made of [kitty](https://sw.kovidgoyal.net/kitty/)
-panes: a file tree on the left, an AI pane (claude by default) on the right
-over a terminal that follows the tree, and an editor panel that opens beside
-the tree when a file is clicked; images are shown by kitty itself. Linux and
-macOS; only kitty is required.
+panes: on the left an editor, nvim with its file tree, which widens when a file
+opens (images too, drawn by kitty), a terminal under the tree; on the right AI panes
+(claude by default), three side by side, more in rows under them. Linux and macOS; only kitty is required, and
+`make install` sets up the rest.
 
     make install                # kitty if missing, and the `alley` command
     alley                       # the session open last, as it was left

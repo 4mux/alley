@@ -28,6 +28,11 @@ __alley_prompt() {
   __alley_name=${__alley_name//\%/%%}
   __alley_branch=${__alley_branch//\%/%%}
 }
+# git's short forms, unless the user's own .zshrc has them: the state; and
+# back to the branch's upstream, the work here thrown away
+(( $+aliases[gst] )) || alias gst='git status'
+(( $+aliases[groh] )) || alias groh='git reset --hard @{u}'
+
 setopt prompt_subst
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd __alley_prompt

@@ -8,10 +8,10 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 | file | |
 |---|---|
 | `alley` | the launcher, POSIX sh: finds a python, runs `alley.py` |
-| `alley.py` | everything else: opening, the tree, the panes, the keys |
+| `alley.py` | everything else: opening, the panes, their layout, the keys, sessions |
 | `kitty.conf` | laid over the user's own; the keys call `alley --key` |
-| `editor/` | Alley's own nvim: `init.lua` (the finder, the search: mini.pick); `alley.vim`, its colours (vim's too); `alley.lua`, the tree following it, tabs, language servers (nvim-lspconfig) |
-| `shell/` | the terminals' prompt: `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
+| `editor/` | Alley's own nvim, the editor pane: `init.lua` (the finder, the search: mini.pick; git: mini.diff, mini.git); `alley.vim`, its colours (vim's too); `alley.lua`, the tree (nvim-tree), opening files, tabs, language servers (nvim-lspconfig) |
+| `shell/` | the shells' prompt (the terminal under the tree, an AI pane's shell): `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
 | `install.sh` | `make install`'s work |
 | `Makefile` | `help`, `install`, `uninstall`, `run`, `test` |
 | `tests/` | `test_logic.py` without kitty; `test_kitty.py` in a real kitty |
@@ -35,8 +35,8 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 - **Panes move once.** A change and its resizes go to kitty in one `burst`,
   planned by `plan()` on the split tree as it will be. Never resize step by
   step.
-- **The three panes stay.** The tree is never closed or split; the last AI pane
-  and the last terminal are never closed.
+- **The panes stay.** The editor pane is never closed or split; the last AI
+  pane is never closed.
 - **Plain code.** One function, one job; a new kind of pane is a role and a
   rule in `plan()`, not branches everywhere. Comments say why. Nothing left
   unused.
@@ -53,9 +53,10 @@ makes a doc untrue mends it in the same commit.
 change touches what kitty's built-in python runs. A new behaviour gets its
 test: logic in `test_logic.py`; what only a real kitty shows in
 `test_kitty.py`, which starts a throwaway Alley (shells in the AI panes),
-drives it through its socket and by typing into the tree (`send-text`; a click
-on row `y` is `\x1b[<0;5;<y>M`), and counts the layouts a change passes
-through: one, never one in between.
+drives it through its socket, by typing into the editor pane (`send-text`; a
+click at column `x`, row `y` is `\x1b[<0;<x>;<y>M` and its release the same
+ending in `m`) and through nvim's socket (`nvim_remote`), and counts the
+layouts a change passes through: one, never one in between.
 
 By hand, the same way: `ALLEY_DEBUG=1 ALLEY_AI=sh ./alley <folder> &` (with
 `ALLEY_DEBUG` it stays in the foreground, so its pid is kitty's), then from python
