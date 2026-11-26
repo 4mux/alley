@@ -1072,7 +1072,8 @@ def open_alley(target):
     conf = user_kitty_conf()
     args = [kitty] + (['--config', conf] if conf else []) + [
         '--config', os.path.join(HERE, 'kitty.conf'),
-        '--title', 'Alley', '--directory', home, '--session', session]
+        '--title', 'Alley', '--start-as', 'maximized',
+        '--directory', home, '--session', session]
     os.execv(kitty, args)
 
 

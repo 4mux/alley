@@ -22,8 +22,8 @@ link; the `PATH` line stays.
     alley ~/code/main.c         # a file: its repository, the file open
     alley ~/work.json           # a workspace file
 
-What each opens: [workspace.md](workspace.md). `alley` opens its window and
-gives the prompt back at once. `make run WS=... AI=...` does the same from the
+What each opens: [workspace.md](workspace.md). `alley` opens its window,
+maximized, and gives the prompt back at once. `make run WS=... AI=...` does the same from the
 repo.
 
 ## Test

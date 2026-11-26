@@ -12,7 +12,7 @@ something simpler, the reason is noted.
 2. `alley.py` resolves the target ([workspace.md](workspace.md)): a plain file
    becomes its repository plus the file to open. It writes a kitty session
    file, sets `ALLEY_DIR` (its folder), `ALLEY_SOCKET` and `ALLEY_AI`, and
-   replaces itself with kitty: the user's own `kitty.conf`, then the repo's.
+   replaces itself with kitty, maximized: the user's own `kitty.conf`, then the repo's.
    exec keeps the pid, so kitty's socket, `/tmp/alley-<kitty pid>`, is known
    before kitty starts. Unless `ALLEY_DEBUG` is set, it first forks away from
    the shell, which gets its prompt back, with kitty's log sent nowhere.
