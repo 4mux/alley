@@ -1,0 +1,27 @@
+# Alley's terminals, in bash: the user's own ~/.bashrc first, then Alley's
+# prompt: the repository's name in cyan, its branch in white, then $. Outside
+# a repository, the folder's name. The names are read through variables, never
+# pasted into PS1, so a folder called $(...) is shown and not run.
+[ -f ~/.bashrc ] && . ~/.bashrc
+
+__alley_git=1                   # macOS's /usr/bin/git: a stub until Xcode's tools
+if ! command -v git >/dev/null 2>&1; then
+  __alley_git=
+elif [ "$(uname)" = Darwin ] && [ "$(command -v git)" = /usr/bin/git ] && ! xcode-select -p >/dev/null 2>&1; then
+  __alley_git=
+fi
+
+__alley_prompt() {
+  local top=
+  [ -n "$__alley_git" ] && top=$(git rev-parse --show-toplevel 2>/dev/null)
+  __alley_branch=
+  if [ -n "$top" ]; then
+    __alley_name=${top##*/}
+    __alley_branch=$(git symbolic-ref --short -q HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null)
+  else
+    __alley_name=${PWD##*/}
+    __alley_name=${__alley_name:-/}
+  fi
+}
+PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__alley_prompt"
+PS1='\[\e[36m\]${__alley_name}\[\e[0m\]${__alley_branch:+ \[\e[97m\](${__alley_branch})\[\e[0m\]} \$ '

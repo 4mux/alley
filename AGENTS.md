@@ -10,6 +10,8 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 | `alley` | the launcher, POSIX sh: finds a python, runs `alley.py` |
 | `alley.py` | everything else: opening, the tree, the panes, the keys |
 | `kitty.conf` | laid over the user's own; the keys call `alley --key` |
+| `editor/` | Alley's own nvim: `init.lua` (the finder, the search: mini.pick); `alley.vim`, its colours (vim's too); `alley.lua`, the tree following it, tabs, language servers (nvim-lspconfig) |
+| `shell/` | the terminals' prompt: `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
 | `install.sh` | `make install`'s work |
 | `Makefile` | `help`, `install`, `uninstall`, `run`, `test` |
 | `tests/` | `test_logic.py` without kitty; `test_kitty.py` in a real kitty |
@@ -26,8 +28,9 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
   without a suffix), no `setsid` command. On macOS, `/usr/bin/python3` and
   `/usr/bin/git` are stubs until Xcode's tools are installed: never call them
   unchecked.
-- **kitty 0.32 and later.** Use only remote-control commands and options 0.32
-  has. Messages carry the version `[0, 14, 2]`, as kitty refuses clients newer
+- **kitty 0.42 and later**, the oldest Alley is made and tested on (its
+  tests start kitty hidden). Use only remote-control commands and options
+  0.42 has. Messages carry the version `[0, 14, 2]`, as kitty refuses clients newer
   than itself.
 - **Panes move once.** A change and its resizes go to kitty in one `burst`,
   planned by `plan()` on the split tree as it will be. Never resize step by

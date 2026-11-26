@@ -1,8 +1,10 @@
 # What Alley opens
 
 `alley TARGET` takes a folder, a workspace file or any other file. With no
-TARGET it opens the current folder; a TARGET that does not exist stops it with
-`alley: <path>: no such file or folder`.
+TARGET it opens the session open last, or, the first time, the current folder;
+a TARGET that does not exist stops it with
+`alley: <path>: no such file or folder`. Each reopens as it was left
+([usage.md](usage.md#sessions)); what follows is what it opens the first time.
 
 Whichever it is, the window holds the same three things: the tree, showing
 where TARGET is; an AI pane; a terminal.
