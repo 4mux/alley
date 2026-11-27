@@ -24,11 +24,19 @@
    until `xcode-select --install`), or one that makes no environments (Debian,
    Ubuntu: `sudo apt install python3-venv`), it says so, and Python goes
    without.
-5. Lists the optional tools below, found or missing.
+5. On Linux, adds Alley to the desktop's apps
+   (`~/.local/share/applications/alley.desktop`), which also gives its
+   window Alley's icon where the desktop takes icons from there (GNOME).
+6. Lists the optional tools below, found or missing.
 
 Running it again changes only what is missing. `make uninstall` removes the
-link, Alley's nvim, its plugins and python environment; kitty and the `PATH`
-line stay.
+link, the desktop entry, Alley's nvim, its plugins and python environment;
+kitty and the `PATH` line stay.
+
+Alley's window has its own icon (`icon/`), on macOS in the Dock and on Linux
+on the window; the user's own kitty keeps kitty's. macOS's Dock keeps its
+cached icon after Alley quits; to refresh it:
+`rm /var/folders/*/*/*/com.apple.dock.iconcache; killall Dock`.
 
 ## Run
 

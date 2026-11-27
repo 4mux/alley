@@ -9,8 +9,9 @@ help: ## this list
 install: ## kitty if missing, `alley` in PREFIX/bin (default ~/.local) and on PATH
 	@sh ./install.sh "$(PREFIX)"
 
-uninstall: ## remove the `alley` link from PREFIX/bin, Alley's nvim, its plugins and python environment
+uninstall: ## remove the `alley` link from PREFIX/bin, its desktop entry, Alley's nvim, its plugins and python environment
 	@rm -f "$(PREFIX)/bin/alley" && echo "removed $(PREFIX)/bin/alley"
+	@f="$${XDG_DATA_HOME:-$$HOME/.local/share}/applications/alley.desktop"; [ ! -e "$$f" ] || { rm -f "$$f" && echo "removed $$f"; }
 	@for d in alley/venv alley/nvim alley-nvim; do \
 	  d="$${XDG_DATA_HOME:-$$HOME/.local/share}/$$d"; [ ! -e "$$d" ] || { rm -rf "$$d" && echo "removed $$d"; }; done
 

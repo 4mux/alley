@@ -364,6 +364,15 @@ if has_tree then
     end,
   })
 
+  -- no ~ down the tree's empty rows
+  -- (nvim-tree fills its window without autocommands: its own event)
+  tree.events.subscribe(tree.events.Event.TreeOpen, function()
+    local win = tree.tree.winid()
+    if win then
+      vim.wo[win].fillchars = 'eob: '
+    end
+  end)
+
   -- started on nothing (Alley's editor pane: its keeper opens the files) the
   -- tree is the window; on files, it opens beside them, the first in front
   vim.api.nvim_create_autocmd('VimEnter', {

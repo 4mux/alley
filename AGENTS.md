@@ -10,6 +10,7 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 | `alley` | the launcher, POSIX sh: finds a python, runs `alley.py` |
 | `alley.py` | everything else: opening, the panes, their layout, the keys, sessions |
 | `kitty.conf` | laid over the user's own; the keys call `alley --key` |
+| `icon/` | Alley's icon, the Neovim logo, as kitty looks for one in its config folder (`kitty.app.png`) |
 | `editor/` | Alley's own nvim, the editor pane: `init.lua` (the finder, the search: mini.pick; git: mini.diff, mini.git); `alley.vim`, its colours (vim's too); `alley.lua`, the tree (nvim-tree), opening files, tabs, language servers (nvim-lspconfig) |
 | `shell/` | the shells' prompt (the terminal under the tree, an AI pane's shell): `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
 | `install.sh` | `make install`'s work |

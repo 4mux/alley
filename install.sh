@@ -8,7 +8,9 @@
 #      release, kept with Alley's; and its plugins (editor/init.lua)
 #   4. Python's language server: jedi-language-server, in an environment of
 #      Alley's own (editor/alley.lua)
-#   5. the optional tools Alley uses, listed found or missing
+#   5. on Linux, a desktop entry: Alley in the desktop's apps, and its icon
+#      on its window where the desktop takes icons from there (GNOME)
+#   6. the optional tools Alley uses, listed found or missing
 # POSIX sh, Linux and macOS; run again at will, it changes only what is missing.
 set -e
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -130,6 +132,25 @@ elif "$py" -m venv "$venv" >/dev/null 2>&1 && "$venv/bin/pip" install -q --disab
 else
   rm -rf "$venv"
   echo "python go to definition: off, python3 makes no environment (Debian, Ubuntu: sudo apt install python3-venv)"
+fi
+
+# Linux: Alley among the desktop's apps, its window (kitty --class alley,
+# alley.py) known by StartupWMClass, so that it shows Alley's icon
+if [ "$(uname)" = Linux ]; then
+  apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+  mkdir -p "$apps"
+  cat > "$apps/alley.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Alley
+Comment=An IDE of kitty panes: an editor, AI panes, a terminal
+Exec=$bin/alley
+Icon=$here/icon/kitty.app.png
+StartupWMClass=alley
+Terminal=false
+Categories=Development;IDE;
+EOF
+  echo "desktop entry: $apps/alley.desktop"
 fi
 
 echo "optional (docs/usage.md#what-it-uses):"

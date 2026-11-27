@@ -1014,8 +1014,17 @@ def open_alley(target):
         os.unlink(session)
         os._exit(0)
     conf = user_kitty_conf()
+    # kitty takes its icon from its config folder: for Alley's window,
+    # Alley's (icon/), the user's kitty.conf named all the same; the shells
+    # in it get the user's own folder back (env), so a kitty run there is
+    # the user's. On Linux its own class, which make install's desktop entry
+    # gives the icon, for desktops that take icons from there (GNOME)
+    mine = os.environ.get('KITTY_CONFIG_DIRECTORY')
+    os.environ['KITTY_CONFIG_DIRECTORY'] = os.path.join(HERE, 'icon')
     args = [kitty] + (['--config', conf] if conf else []) + [
         '--config', os.path.join(HERE, 'kitty.conf'),
+        '-o', f'env=KITTY_CONFIG_DIRECTORY={mine}' if mine else 'env=KITTY_CONFIG_DIRECTORY',
+        *(['--class', 'alley'] if sys.platform.startswith('linux') else []),
         '--title', 'Alley', '--start-as', os.environ.get('ALLEY_START_AS') or 'maximized',
         '--directory', home, '--session', session]
     os.execv(kitty, args)

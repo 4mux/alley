@@ -15,7 +15,14 @@ still works, and a newer kitty may allow a simpler one.
    becomes its repository plus the file to open. It writes a kitty session
    file, sets `ALLEY_DIR` (its folder), `ALLEY_SOCKET`, `ALLEY_TARGET` and
    `ALLEY_AI`, and replaces itself with kitty, maximized: the user's own
-   `kitty.conf`, then the repo's. exec keeps the pid, so kitty's socket,
+   `kitty.conf`, then the repo's, named on its command line. kitty takes its
+   icon from its config folder (`kitty.app.png`), so
+   `KITTY_CONFIG_DIRECTORY` is Alley's `icon/` for it, and its `env` option
+   hands the shells in it the user's own back (or none); a kitty run there is
+   the user's. Files kitty would read from the user's folder by themselves
+   (`open-actions.conf`, `launch-actions.conf`, kittens named alone) are not
+   read in Alley's window. On Linux it gets the class `alley`, which
+   `make install`'s desktop entry (`StartupWMClass`) gives the icon. exec keeps the pid, so kitty's socket,
    `/tmp/alley-<kitty pid>`, is known before kitty starts. Unless
    `ALLEY_DEBUG` is set, it first forks away from the shell, which gets its
    prompt back, with kitty's log sent nowhere.

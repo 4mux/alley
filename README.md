@@ -20,3 +20,6 @@ opens (images too, drawn by kitty), a terminal under the tree; on the right AI p
   workspace file is read
 - [docs/design.md](docs/design.md): how it works
 - [AGENTS.md](AGENTS.md): for anyone changing the code
+
+Alley's icon is the [Neovim logo](https://neovim.io/logos/) by Jason Long,
+licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
