@@ -1,123 +1,15 @@
--- Alley in nvim, loaded by editor/init.lua: the tree, the open files as tabs,
--- and the language servers.
-
--- the tree (nvim-tree), on the left of Alley's nvim, which follows the file
--- in front. Alone while no file is open, when Alley keeps the pane narrow; a
--- file opens in a window beside it, Alley widening the pane first, and the
--- last one closed narrows it again (alley --layout wide|narrow).
-local alley = vim.env.ALLEY_DIR and (vim.env.ALLEY_DIR .. '/alley')
--- the narrow pane's columns but its edge (alley.py, TREE_COLS: ALLEY_TREE_WIDTH)
-local TREE_WIDTH = (tonumber(vim.env.ALLEY_TREE_WIDTH) or 40) - 1
+-- Alley in nvim, loaded by editor/init.lua: its panes (editor/panes.lua), the
+-- tree, opening files, images, the open files as tabs, the language servers.
+local panes = dofile(vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2)), 'panes.lua'))
+local TREE_WIDTH = math.max(tonumber(vim.env.ALLEY_TREE_WIDTH) or 40, 20)
 local IMAGES = { png = 1, jpg = 1, jpeg = 1, gif = 1, webp = 1, bmp = 1, tif = 1, tiff = 1 }
 
-local function pane(wide)
-  if alley then
-    vim.fn.system({ alley, '--layout', wide and 'wide' or 'narrow' })
-  end
-end
-
-local function is_tree(win)
-  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == 'NvimTree'
-end
-
-local function is_term(win)            -- the terminal under the tree
-  return vim.w[win].alley_term == true
-end
-
--- the windows for files: not the tree, its terminal, or a floating one (a picker)
-local function editor_windows()
-  return vim.tbl_filter(function(win)
-    return not is_tree(win) and not is_term(win) and vim.api.nvim_win_get_config(win).relative == ''
-  end, vim.api.nvim_tabpage_list_wins(0))
-end
-
--- the tree its own width, and the terminal under it its share of the
--- height, as nvim shares the room out anew (a window opened, the pane
--- wider or narrower)
-local TERM_SHARE = 0.30
-local function tree_width()
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if is_tree(win) and #editor_windows() > 0 then
-      vim.api.nvim_win_set_width(win, TREE_WIDTH)
-    elseif is_term(win) then
-      vim.api.nvim_win_set_height(win, math.floor(vim.o.lines * TERM_SHARE))
-    end
-  end
-end
-vim.api.nvim_create_autocmd('VimResized', { callback = tree_width })
-
--- the terminal: Alley's shell (alley --shell: the user's, with Alley's
--- prompt), where the panes start (ALLEY_HOME); one that exits gives way to a
--- new one. Not a file: no tab, and the close key leaves it be
-local followed                         -- the folder the terminal was last sent to (follow)
-local function terminal(win)
-  local old = vim.api.nvim_win_get_buf(win)
-  followed = vim.env.ALLEY_HOME or vim.fn.getcwd()
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_win_set_buf(win, buf)
-  vim.wo[win][0].number = false         -- no line numbers in a terminal
-  vim.wo[win][0].signcolumn = 'no'
-  vim.api.nvim_buf_call(buf, function()
-    vim.fn.jobstart(alley and { alley, '--shell' } or { vim.o.shell }, {
-      term = true,
-      cwd = followed,
-      on_exit = function()
-        vim.schedule(function()
-          if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
-            terminal(win)
-          end
-        end)
-      end,
-    })
-  end)
-  if vim.api.nvim_buf_is_valid(old) and vim.bo[old].buftype == 'terminal' then
-    vim.api.nvim_buf_delete(old, { force = true })
-  end
-end
-
--- the terminal under the tree, the cursor left in the tree
-local function under_tree(tree_win)
-  vim.api.nvim_set_current_win(tree_win)
-  vim.cmd('belowright split')
-  local win = vim.api.nvim_get_current_win()
-  vim.w[win].alley_term = true
-  vim.wo[win].winfixheight = true
-  terminal(win)
-  tree_width()
-  vim.api.nvim_set_current_win(tree_win)
-end
-
--- in the terminal, typing goes to it
-vim.api.nvim_create_autocmd('WinEnter', {
-  callback = function()
-    if is_term(vim.api.nvim_get_current_win()) then
-      vim.cmd('startinsert')
-    end
-  end,
-})
-
--- a window to open a file in: one there is, else a new one beside the tree,
--- the pane widened first, and nvim given the moment to see it wider
-local function editor_window()
-  local wins = editor_windows()
-  if #wins > 0 then
-    return wins[1]
-  end
-  pane(true)
-  -- looked at often: until the split, the tree is alone in the wider pane
-  vim.wait(1000, function() return vim.o.columns > TREE_WIDTH + 10 end, 5)
-  vim.cmd('botright vnew')
-  tree_width()
-  vim.cmd('redraw')                     -- the panes as they will be, before a slow file loads
-  return vim.api.nvim_get_current_win()
-end
-
--- path opened in a window for files, at line if given (an image too: see
+-- path opened in the window for files, at line if given (an image too: see
 -- below). Everything that opens a file comes here: the tree, the finder, the
 -- search, Alley itself (alley.py, open_file)
 function _G.alley_edit(path, line)
   path = vim.uv.fs_realpath(path) or path   -- from a workspace's links, the file itself
-  vim.api.nvim_set_current_win(editor_window())
+  vim.api.nvim_set_current_win(panes.files_window())
   vim.cmd('edit ' .. vim.fn.fnameescape(path))
   if line and line > 0 then
     vim.api.nvim_win_set_cursor(0, { line, 0 })
@@ -199,28 +91,6 @@ vim.api.nvim_create_autocmd('BufDelete', {
   pattern = IMAGE_FILES,
   callback = function(args)                -- closed: kitty lets the image go
     vim.api.nvim_ui_send(('\27_Ga=d,d=I,i=%d,q=2\27\\'):format(IMAGE_ID + args.buf))
-  end,
-})
-
--- whether a file shows beside the tree: Alley keeps the pane wide (alley.py, layout)
-function _G.alley_wide()
-  return #editor_windows() > 0 and 1 or 0
-end
-
--- the window for files closed, by :q or otherwise: the tree alone, the pane
--- narrow. A floating one (a picker) is no window for files: its closing, as a
--- file it picked is opening, must not narrow the pane under it
-vim.api.nvim_create_autocmd('WinClosed', {
-  callback = function(args)
-    local win = tonumber(args.match)
-    if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_config(win).relative ~= '' then
-      return
-    end
-    vim.schedule(function()
-      if #editor_windows() == 0 then
-        pane(false)
-      end
-    end)
   end,
 })
 
@@ -330,7 +200,7 @@ if has_tree then
   local FOLDERS = vim.split(vim.env.ALLEY_FOLDERS or '', '\n', { trimempty = true })
   local function follow()
     local node = tree.tree.get_node_under_cursor()
-    local win = vim.tbl_filter(is_term, vim.api.nvim_tabpage_list_wins(0))[1]
+    local win = panes.windows('term')[1]
     if not node or not node.absolute_path or not win then
       return
     end
@@ -349,10 +219,10 @@ if has_tree then
     local to = git and vim.fs.dirname(git) or folder
     local buf = vim.api.nvim_win_get_buf(win)
     local ok, pid = pcall(vim.fn.jobpid, vim.bo[buf].channel)
-    if not ok or to == followed or #vim.api.nvim_get_proc_children(pid) > 0 then
+    if not ok or to == panes.followed or #vim.api.nvim_get_proc_children(pid) > 0 then
       return
     end
-    followed = to
+    panes.followed = to
     vim.api.nvim_chan_send(vim.bo[buf].channel, "\5 \21 cd -- '" .. to:gsub("'", "'\\''") .. "'\r\12")
   end
   local settle = vim.uv.new_timer()
@@ -373,13 +243,13 @@ if has_tree then
     end
   end)
 
-  -- started on nothing (Alley's editor pane: its keeper opens the files) the
-  -- tree is the window; on files, it opens beside them, the first in front
+  -- started on nothing (as Alley starts it) the tree is the window, and the
+  -- panes are laid down from it; on files, it opens beside them
   vim.api.nvim_create_autocmd('VimEnter', {
     callback = function()
       if vim.fn.argc() == 0 then
         tree.tree.open({ current_window = true })
-        under_tree(vim.api.nvim_get_current_win())
+        panes.open(vim.api.nvim_get_current_win())
       else
         tree.tree.open()
         vim.cmd('wincmd p')
@@ -388,15 +258,16 @@ if has_tree then
   })
 else
   -- no tree (Alley updated, make install not run again): said where the tree
-  -- would be, in the pane itself, as a message would be wiped by its resizes
+  -- would be, the panes laid down beside it all the same
   vim.api.nvim_create_autocmd('VimEnter', {
     callback = function()
       if vim.fn.argc() == 0 then
-        local buf = vim.api.nvim_get_current_buf()
+        local buf, win = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
         vim.bo[buf].buftype = 'nofile'
-        vim.bo[buf].bufhidden = 'wipe'
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'No tree: Alley needs', 'make install again.' })
         vim.bo[buf].modifiable = false
+        vim.w[win].alley = 'tree'
+        panes.open(win)
       end
     end,
   })
@@ -404,7 +275,7 @@ end
 
 -- tabs: the open files along the top, the one in front lit, ● on one with
 -- changes not saved; a click on a tab goes to it, on its × closes it (the
--- last one, the tree alone); ctrl+pageup, ctrl+pagedown go to the one before,
+-- last one, its window too); ctrl+pageup, ctrl+pagedown go to the one before,
 -- after
 do
   local function files()
@@ -445,7 +316,7 @@ do
       return
     end
     if not vim.tbl_contains(files(), buf) then   -- the tree in front: the file beside it
-      local win = editor_windows()[1]
+      local win = panes.windows('files')[1]
       if not win or not vim.tbl_contains(files(), vim.api.nvim_win_get_buf(win)) then
         return
       end
@@ -460,25 +331,18 @@ do
         return
       end
     end
-    -- its window shows another open file first, so it stays; the last one
-    -- gone, its window goes too: the tree alone, the pane narrow. Narrowed
-    -- first, the window closed before nvim takes in its new size, so it
-    -- draws the tree once, narrow, never alone in the wide pane
+    -- its window shows another open file first; the last one gone, the
+    -- window goes too, and the AI panes take the room
     local others = vim.tbl_filter(function(b) return b ~= buf end, files())
-    if #others == 0 then
-      pane(false)
-    end
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
       if #others > 0 then
         vim.api.nvim_win_set_buf(win, others[#others])
+      else
+        vim.api.nvim_win_close(win, true)
       end
     end
     vim.cmd('bdelete! ' .. buf)
-    if #others == 0 then
-      for _, win in ipairs(editor_windows()) do
-        pcall(vim.api.nvim_win_close, win, false)
-      end
-    end
+    panes.layout()
   end
 
   vim.o.showtabline = 2

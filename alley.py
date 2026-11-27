@@ -1,31 +1,22 @@
 #!/usr/bin/env python3
-"""Alley (Alley Kitty): an IDE made of kitty panes. On the left the editor, Alley's
-nvim with its tree, narrow until a file is open; AI panes on the right, over a
-terminal. Needs only kitty: it runs on any python 3, kitty's own built-in one
-included, with nothing but the standard library.
+"""Alley (Alley Kitty): an IDE in one kitty window, all of it Alley's nvim: on
+the left the tree over a terminal, beside them the open file, then AI panes
+(claude by default), three side by side, more in rows under them. It runs on
+any python 3, kitty's own built-in one included, with nothing but the
+standard library; it needs kitty and Alley's nvim (make install).
 
   alley [TARGET]         open Alley on TARGET: a folder, a workspace file, or
                          any other file (its repository, the file open), as
                          it was left; default the session open last, else
                          the current folder. docs/workspace.md
 
-Its own commands, run by the session and kitty.conf:
+Its own commands, run by its nvim:
 
-  alley --editor TARGET [FILE] the editor pane (the left one): Alley's nvim with
-                               its tree, and beside it the session's keeper
-  alley --layout [wide|narrow] put every pane back to its size (the editor wide,
-                               a file open; narrow, the tree alone; else asked)
+  alley --editor TARGET [FILE] Alley's nvim, the whole window (editor/panes.lua)
   alley --shell                the user's shell with Alley's prompt
   alley --ai SID               ALLEY_AI, in the AI pane's conversation SID
   alley --open FILE            FILE in the editor (an image too: drawn by kitty)
-  alley --pick find|search     the editor's picker: a file by name, a line holding a text
-  alley --key close|new        close / new window: never the editor pane, never
-                               the last AI pane
-
-Panes are known by the kitty user var `role` (editor, ai), not by
-title, because shells retitle their windows.
 """
-import copy
 import fcntl
 import glob
 import hashlib
@@ -34,21 +25,15 @@ import os
 import re
 import shlex
 import shutil
-import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import termios
-import time
 import uuid
 
-_TREE = os.environ.get('ALLEY_TREE_WIDTH', '')
-TREE_COLS = max(int(_TREE), 20) if _TREE.isdigit() else 40  # the tree's pane, alone, in cells
-AI_PANES = 1            # AI panes at the start; ctrl+shift+enter adds more
-AI_COLUMNS = 3          # AI panes side by side, full height; more go under them
-SAVE_EVERY = 5          # seconds between saves of the session
 KITTY_MIN = (0, 42)     # the oldest kitty Alley is made and tested on
+NVIM_MIN = (0, 12)      # Alley's nvim (editor/): the oldest it is made for
 ME = os.path.abspath(__file__)
 HERE = os.path.dirname(ME)
 
@@ -59,125 +44,7 @@ def me(*args):
     return [os.path.join(HERE, 'alley'), *args]
 
 
-# ---------------------------------------------------------------- kitty glue
-
-def _socket_path():
-    # panes get the socket in KITTY_LISTEN_ON; kitty's background launches
-    # (the keys in kitty.conf) do not, but they inherit ALLEY_SOCKET, set by
-    # open_alley before it became kitty; failing both, their parent is kitty
-    # and kitty.conf names the socket by kitty's pid
-    addr = (os.environ.get('KITTY_LISTEN_ON') or os.environ.get('ALLEY_SOCKET')
-            or f'unix:/tmp/alley-{os.getppid()}')
-    if not addr.startswith('unix:'):
-        return None
-    path = addr[5:]
-    return '\0' + path[1:] if path.startswith('@') else path   # @: Linux abstract
-
-
-def _frame(cmd, payload, answer=True):
-    # an old version number: kitty refuses clients newer than itself
-    msg = {'cmd': cmd, 'version': [0, 14, 2], 'payload': payload}
-    if not answer:
-        msg['no_response'] = True
-    return b'\x1bP@kitty-cmd' + json.dumps(msg).encode() + b'\x1b\\'
-
-
-def kc(cmd, **payload):
-    """One remote-control command, straight down kitty's socket: what
-    `kitten @` sends, without starting a program each time (~1 ms, not 65).
-    Returns kitty's answer, {'ok': False, ...} on failure."""
-    path = _socket_path()
-    if not path:
-        return {'ok': False, 'error': 'no kitty socket'}
-    try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(3)
-            s.connect(path)
-            s.sendall(_frame(cmd, payload))
-            buf = b''
-            while not buf.endswith(b'\x1b\\'):
-                chunk = s.recv(1 << 16)
-                if not chunk:
-                    break
-                buf += chunk
-        return json.loads(buf[len(b'\x1bP@kitty-cmd'):-2])
-    except (OSError, ValueError) as e:
-        return {'ok': False, 'error': str(e)}
-
-
-def burst(cmds):
-    """Several commands in one message, unanswered: kitty applies them in one
-    go and the panes redraw once at their final sizes, never in steps."""
-    path = _socket_path()
-    if not path or not cmds:
-        return
-    try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(3)
-            s.connect(path)
-            s.sendall(b''.join(_frame(c, p, answer=False) for c, p in cmds))
-    except OSError:
-        pass
-
-
-def kind(w):
-    """A pane's kind, from the kitty user var `role`: editor or ai; a pane
-    opened another way, term."""
-    return w.get('user_vars', {}).get('role') or 'term'
-
-
-def tab_state():
-    """The tab holding the editor pane: its windows by id, its split tree (kitty's
-    layout_state, groups turned to window ids) and layout name; None if gone."""
-    r = kc('ls')
-    try:
-        data = json.loads(r['data'])
-    except (KeyError, TypeError, ValueError):
-        if os.environ.get('ALLEY_DEBUG'):
-            print('ls failed:', r, file=sys.stderr)
-        return None
-    for osw in data:
-        for tab in osw['tabs']:
-            wins = {w['id']: w for w in tab['windows']}
-            if not any(kind(w) == 'editor' for w in wins.values()):
-                continue
-            g2w = {g['id']: g['windows'][0] for g in tab.get('groups', []) if g.get('windows')}
-
-            ids = iter(range(1, 1 << 30))
-
-            def conv(n):
-                if isinstance(n, dict):
-                    return {'pair': next(ids), 'h': n.get('horizontal', True),
-                            'bias': n.get('bias', 0.5),
-                            'one': conv(n.get('one')), 'two': conv(n.get('two'))}
-                return g2w.get(n)
-            pairs = conv((tab.get('layout_state') or {}).get('pairs'))
-            cell = (8, 17)                  # until the editor pane has measured it
-            for w in wins.values():
-                if kind(w) == 'editor':
-                    try:
-                        cell = tuple(int(x) for x in w['user_vars']['cell'].split('x'))
-                    except (KeyError, ValueError):
-                        pass
-            return {'wins': wins, 'pairs': pairs, 'layout': tab.get('layout'), 'cell': cell,
-                    'platform_id': osw.get('platform_window_id')}
-    return None
-
-
-def find(st, k):
-    """The panes of kind k, oldest first."""
-    return sorted((w for w in st['wins'].values() if kind(w) == k), key=lambda w: w['id'])
-
-
-SHELL_CMD = ' '.join(shlex.quote(x) for x in me('--shell'))
-
-
-def ai_loop(sid):
-    """An AI pane's command: the AI (alley --ai), a shell when it exits, the
-    AI again when the shell exits; exit alone never closes the pane (alley
-    --key does). sid is the pane's conversation."""
-    return f"while :; do {' '.join(shlex.quote(x) for x in me('--ai', sid))}; {SHELL_CMD}; done"
-
+# ---------------------------------------------------------------- the panes' programs
 
 def ai(sid):
     """Become ALLEY_AI, in the pane's conversation sid."""
@@ -202,45 +69,6 @@ def ai_command(cmd, sid):
     return f"{cmd} {'--resume' if known else '--session-id'} {sid}"
 
 
-def new_pane(place, cwd, sid=None):
-    """kitty's launch of an AI pane in folder cwd, at place (where), with
-    its conversation, sid or a new one."""
-    sid = sid or str(uuid.uuid4())
-    beside, h = place
-    return {'type': 'window', 'next_to': f'id:{beside}', 'location': 'vsplit' if h else 'hsplit',
-            'cwd': cwd, 'var': ['role=ai', f'sid={sid}'], 'args': ['sh', '-c', ai_loop(sid)]}
-
-
-def where(st):
-    """(window, side by side) where a new AI pane goes: a column of its own
-    while there are fewer than AI_COLUMNS, then under the column with the
-    fewest, the leftmost first, so the AI panes fill rows. A new column goes
-    only beside a column of one pane: beside a pane under another, it would
-    split that pane, not the column."""
-    cols = ai_columns(ai_area(st))
-    if len(cols) < AI_COLUMNS and len(cols[-1]) == 1:
-        return cols[-1][0], True
-    return min(cols, key=len)[-1], False
-
-
-def ai_area(st):
-    """The part of the split tree holding the AI panes and nothing else."""
-    n = st['pairs']
-    while not _leaf(n) and any(kind(st['wins'][w]) != 'ai' for w in leaves(n) if w in st['wins']):
-        n = n['one'] if any(w in st['wins'] and kind(st['wins'][w]) == 'ai' for w in leaves(n['one'])) else n['two']
-    return n
-
-
-def ai_columns(n):
-    """The AI panes' part of the split tree as columns, each its window ids
-    top to bottom."""
-    if _leaf(n):
-        return [[n]]
-    if n['h']:
-        return ai_columns(n['one']) + ai_columns(n['two'])
-    return [leaves(n)]
-
-
 def shell():
     """The user's shell with Alley's prompt (shell/): bash and zsh read the
     user's own startup files first; any other shell runs as it is."""
@@ -254,318 +82,7 @@ def shell():
     os.execv(sh, [sh])
 
 
-def build(root, saved):
-    """The session lays down the editor beside an AI pane; the others are
-    added from here, each where it goes (where: a session file cannot say
-    beside which window), up to AI_PANES or as many as were saved, each in
-    the folder and conversation it had."""
-    st = tab_state()
-    if not st or not find(st, 'ai'):
-        return False
-    want = saved['ai'] + [{}] * (AI_PANES - len(saved['ai']))
-    for p in want[len(find(st, 'ai')):]:
-        kc('launch', **new_pane(where(st), p.get('cwd') or root, p.get('sid')))
-        st = tab_state()
-    kc('focus-window', match='var:role=editor')
-    return True
-
-
-def layout(wide=None):
-    """Every split to its ratio, in one burst; the editor pane wide (a file
-    showing) or narrow (the tree alone), as nvim says when not told. Whether
-    anything moved."""
-    st = tab_state()
-    if not st or not st['pairs'] or st['layout'] != 'splits':
-        return False
-    if wide is None:
-        answer = nvim_remote('--remote-expr', 'v:lua.alley_wide()')
-        if answer is None:                  # nvim busy, or not up yet: as it is
-            return False
-        wide = answer.strip() == '1'
-    cmds = plan(st, wide=wide)
-    burst(cmds)
-    return bool(cmds)
-
-
-def _leaf(n):
-    return not isinstance(n, dict)
-
-
-def _extent(st, n, h):
-    """n's size in pixels along h (horizontal: width): cells times the cell,
-    plus a pixel or two of border per pane."""
-    cw, ch = st['cell']
-    if n is None:
-        return 0
-    if _leaf(n):
-        w = st['wins'].get(n)
-        return (w['columns'] * cw if h else w['lines'] * ch) + 2 if w else 0
-    a, b = _extent(st, n['one'], h), _extent(st, n['two'], h)
-    return a + b if n['h'] == h else max(a, b)
-
-
-def _moved_by(root, w, h):
-    """The id of the split a resize of window w along h moves in tree root:
-    its nearest enclosing split of that direction (kitty skips half-empty ones)."""
-    def walk(n, inner):
-        if n is None:
-            return None
-        if _leaf(n):
-            return inner if n == w else None
-        if n['h'] == h and n['one'] is not None and n['two'] is not None:
-            inner = n['pair']
-        return walk(n['one'], inner) or walk(n['two'], inner)
-    return walk(root, None)
-
-
-def plan(st, extent=None, also=None, wide=False):
-    """The resizes that put every split at its ratio, whatever panes have
-    been opened or closed. st may be foreseen (foresee_*); extent is then the
-    window's (width, height) in pixels from before the change. With also (the
-    state before a close), a resize goes only through a window that moves the
-    same split in both, so it lands right whether or not kitty has taken the
-    closed pane away yet. With wide, the editor pane has a file open.
-      the editor pane TREE_COLS wide, or with a file open as much again as
-      a column of AI panes, so the file and each column get the same;
-      any other split shares by panes side by side (or one above another),
-      so three AI panes get a third each, two a half.
-    A split moves only by resizing a window inside it with no split of the
-    same direction between. One resize step moves a split by (cell + 1 px)
-    of the whole window, so the step is worked out exactly and the panes
-    land in one move; kitty clamps splits to 0.1-0.9."""
-    wins, root = st['wins'], st['pairs']
-    cw, ch = st['cell']
-    Wp, Hp = extent or (_extent(st, root, True), _extent(st, root, False))
-    W, H = Wp / cw, Hp / ch                 # the window in cells
-
-    def count(n, h):
-        if n is None:
-            return 0
-        if _leaf(n):
-            return 1
-        a, b = count(n['one'], h), count(n['two'], h)
-        return a + b if n['h'] == h else max(a, b)
-
-    def has(n, k):
-        if n is None:
-            return False
-        if _leaf(n):
-            return n in wins and kind(wins[n]) == k
-        return has(n['one'], k) or has(n['two'], k)
-
-    def reach(n, h):
-        """A real window under n with no split of direction h between."""
-        if n is None:
-            return None
-        if _leaf(n):
-            return n if n > 0 else None     # a foreseen pane has no id yet
-        if n['h'] == h:
-            return None
-        a = reach(n['one'], h)
-        return a if a is not None else reach(n['two'], h)
-
-    columns = len(ai_columns(ai_area(st))) if has(root, 'ai') else 0
-    left = TREE_COLS + ((W - TREE_COLS) / (columns + 1) if wide else 0)
-
-    def target(n):
-        one, two = n['one'], n['two']
-        if one is None or two is None:
-            return None
-        if n['h']:
-            if has(one, 'editor'):
-                return left / W
-            a, b = count(one, True), count(two, True)
-        else:
-            a, b = count(one, False), count(two, False)
-        return a / (a + b)
-
-    cmds = []
-    todo = [root]
-    while todo:
-        n = todo.pop()
-        if n is None or _leaf(n):
-            continue
-        todo += [n['one'], n['two']]
-        t = target(n)
-        if t is None:
-            continue
-        step = (cw + 1) / Wp if n['h'] else (ch + 1) / Hp
-        # to the nearest step: within half a step of its ratio, so that the
-        # keeper's look after (manage) finds nothing to move
-        steps = round((min(max(t, 0.1), 0.9) - n['bias']) / step)
-        if not steps:
-            continue
-        for sign, child in ((1, n['one']), (-1, n['two'])):
-            w = reach(child, n['h'])
-            if w is not None and also and _moved_by(also['pairs'], w, n['h']) != n['pair']:
-                continue
-            if w is not None:
-                cmds.append(('resize-window', {'match': f'id:{w}', 'increment': sign * steps,
-                                               'axis': 'horizontal' if n['h'] else 'vertical'}))
-                break
-    return cmds
-
-
-def foresee_split(st, beside, k, h=True):
-    """st as it will be once a pane of kind k opens to the right of window
-    `beside`, or under it if not h (kitty: the window's place becomes a
-    half-and-half split)."""
-    st = copy.deepcopy(st)
-    st['wins'][-1] = {'id': -1, 'user_vars': {'role': k}, 'columns': 0, 'lines': 0}
-
-    def go(n):
-        if n == beside:
-            return {'h': h, 'bias': 0.5, 'one': beside, 'two': -1}
-        if isinstance(n, dict):
-            n['one'], n['two'] = go(n['one']), go(n['two'])
-        return n
-    st['pairs'] = go(st['pairs'])
-    return st
-
-
-def settle(st, gone, heir='var:role=editor'):
-    """Window `gone` (in state st, taken before it closed) is closing: the
-    moment its program has exited, focus heir and send the resizes for the
-    state after, in one burst, so kitty lands everything at once. kitty takes
-    the pane away 20-45 ms after the close; the program is watched (cheap)
-    rather than kitty asked. A last look then mends anything left."""
-    end = time.time() + 2
-    pid = st['wins'].get(gone, {}).get('pid')
-    while pid and time.time() < end:
-        try:
-            os.kill(pid, 0)
-            time.sleep(0.002)
-        except OSError:
-            break
-    burst([('focus-window', {'match': heir})]
-          + plan(foresee_close(st, gone), extent(st), also=st, wide=is_wide(st)))
-    while time.time() < end:
-        now = tab_state()
-        if now and gone not in now['wins']:
-            burst(plan(now, wide=is_wide(now)))
-            return
-        time.sleep(0.005)
-
-
-def foresee_close(st, gone):
-    """st as it will be once window `gone` closes (kitty: its split goes,
-    the other side takes its place and keeps its own ratios)."""
-    st = copy.deepcopy(st)
-    st['wins'].pop(gone, None)
-
-    def go(n):
-        if not isinstance(n, dict):
-            return n
-        if n['one'] == gone:
-            return n['two']
-        if n['two'] == gone:
-            return n['one']
-        n['one'], n['two'] = go(n['one']), go(n['two'])
-        return n
-    root = st['pairs']
-    if isinstance(root, dict) and gone in (root['one'], root['two']):
-        other = root['two'] if root['one'] == gone else root['one']
-        st['pairs'] = other if isinstance(other, dict) else {**root, 'one': other, 'two': None}
-    else:
-        st['pairs'] = go(root)
-    return st
-
-
-def window(st):
-    """What only a change of the window itself moves: its panes, the editor
-    pane's height (the window's), and its width in cells."""
-    if not st or not st['pairs']:
-        return None
-    return (sorted(st['wins']), find(st, 'editor')[0]['lines'] if find(st, 'editor') else 0,
-            _extent(st, st['pairs'], True) / st['cell'][0])
-
-
-def same_window(a, b):
-    """a and b (window) the same window: the same panes and height, the width
-    to a cell a pane (each pane's own rounding to whole cells)."""
-    return bool(a and b) and a[:2] == b[:2] and abs(a[2] - b[2]) <= len(a[0])
-
-
-def is_wide(st):
-    """Whether the editor pane is wide, a file open in it: wider than the
-    tree alone by more than a column's rounding."""
-    return find(st, 'editor')[0]['columns'] > TREE_COLS + 1
-
-
-def extent(st):
-    return _extent(st, st['pairs'], True), _extent(st, st['pairs'], False)
-
-
-def leaves(n):
-    """The window ids of a split tree, left to right, top to bottom."""
-    if n is None:
-        return []
-    if not isinstance(n, dict):
-        return [n]
-    return leaves(n['one']) + leaves(n['two'])
-
-
-def key(action):
-    """kitty's close-window and new-window keys, sent here by kitty.conf.
-    Never on the editor pane: it is never closed or split, but close there
-    closes the file in front (close_in_editor). Close: any pane but the last
-    AI pane. New: from an AI pane, another, where it goes. The change and
-    every resize it calls for go to kitty as one burst."""
-    st = tab_state()
-    if not st:
-        return
-    # is_active: the pane focused in its window, whether or not the window
-    # has the desktop's focus (is_focused wants both)
-    focused = next((w for w in st['wins'].values() if w.get('is_active')), None)
-    if not focused:
-        return
-    k = kind(focused)
-    if k == 'editor':
-        if action == 'close':
-            close_in_editor()
-        return
-    if action == 'close':
-        if k == 'ai' and len(find(st, k)) < 2:
-            return
-        # focus goes to the nearest pane of the same kind: kitty's own choice
-        # can be the editor pane, where the next ctrl+shift+w closes a file
-        same = [w for w in leaves(st['pairs']) if kind(st['wins'][w]) == k]
-        i = same.index(focused['id'])
-        rest = same[:i] + same[i + 1:]
-        heir = f'id:{rest[max(i - 1, 0)]}' if rest else 'var:role=editor'
-        kc('close-window', match=f"id:{focused['id']}")
-        settle(st, focused['id'], heir)
-    elif action == 'new' and k == 'ai':
-        # where it goes, not beside the focused one: splitting a middle pane
-        # makes a split with no pane directly inside it, which kitty cannot
-        # resize, so the row could not even out
-        place = where(st)
-        cwd = focused.get('cwd') or os.path.expanduser('~')
-        burst([('launch', new_pane(place, cwd))]
-              + plan(foresee_split(st, place[0], 'ai', place[1]), extent(st), wide=is_wide(st)))
-
-
-def close_in_editor():
-    """The close key in the editor pane: the file in front closes, its tab
-    (editor/alley.lua); the last one leaves the tree alone, the pane narrow.
-    nvim asks first about changes not saved. False when no nvim listens."""
-    if not os.path.exists(nvim_sock()):
-        return False
-    # typed, as by hand, so that nvim may ask; an editor of the user's own,
-    # with no Alley tabs, closes its buffer
-    close = ('<C-\\><C-N><Cmd>lua (_G.alley_tab_close or function() vim.cmd("confirm bdelete") end)'
-             '(vim.api.nvim_get_current_buf())<CR>')
-    return nvim_remote('--remote-send', close) is not None
-
-
-def editor():
-    """The editor pane's editor, and whether it is the user's own: ALLEY_EDITOR,
-    run as it is; else the first of Alley's nvim, vim, vi found (vi is on
-    every Linux and macOS), which Alley sets up (editor_command)."""
-    if os.environ.get('ALLEY_EDITOR'):
-        return shlex.split(os.environ['ALLEY_EDITOR']), True
-    return [next((e for e in (alleys_nvim(), shutil.which('vim'), shutil.which('vi')) if e), 'vi')], False
-
+# ---------------------------------------------------------------- the editor
 
 def alleys_nvim():
     """Alley's nvim: the one make install keeps with Alley's when the nvim on
@@ -586,7 +103,6 @@ def nvim_remote(*args):
     return r.stdout if r.returncode == 0 else None
 
 
-EDITOR_COLOURS = os.path.join(HERE, 'editor', 'alley.vim')
 EDITOR_INIT = os.path.join(HERE, 'editor', 'init.lua')        # Alley's nvim
 
 
@@ -594,37 +110,16 @@ def vim_string(s):
     return "'" + s.replace("'", "''") + "'"
 
 
-def editor_command(paths=(), line=None):
-    """The editor on paths, the first in front, at line. nvim listens on its
-    socket, so Alley can hand it files. Alley's nvim is its own
-    (editor/init.lua, NVIM_APPNAME): no config, distribution or plugin of the
-    user's nvim comes in; it has the tree. vim keeps the user's vimrc, with
-    line numbers set before it, which it can unset, and Alley's colours after
-    it, unless it chose its own; vi has neither --cmd nor colours.
-    ALLEY_EDITOR is run as it is."""
-    ed, own = editor()
-    name = os.path.basename(ed[0])
-    if name == 'nvim':
-        ed += ['--listen', nvim_sock()]
-        if not own:
-            ed = ['env', 'NVIM_APPNAME=alley-nvim'] + ed + ['-u', EDITOR_INIT]
-    elif name == 'vim' and not own:
-        ed += ['--cmd', 'set number',
-               '-c', f"if !exists('g:colors_name') | execute 'source' fnameescape({vim_string(EDITOR_COLOURS)}) | endif"]
-    return ed + ([f'+{line}'] if line else []) + list(paths)
-
-
 def nvim_sock():
-    path = _socket_path() or os.path.join(tempfile.gettempdir(), 'alley')
-    return path + '.nvim'
+    """Where Alley's nvim listens: named by kitty's pid (open_alley), which
+    every process kitty starts is told in ALLEY_NVIM."""
+    return os.environ.get('ALLEY_NVIM') or os.path.join(tempfile.gettempdir(), 'alley.nvim')
 
 
 def open_file(path, line=None):
-    """path in the editor (alley --open), at line if given, which takes the
-    focus: beside the tree, the pane widened (alley_edit, editor/alley.lua).
-    An image too: kitty draws it there."""
+    """alley --open: path in the editor, at line if given (alley_edit,
+    editor/alley.lua). An image too: kitty draws it there."""
     nvim_remote('--remote-expr', f'v:lua.alley_edit({vim_string(path)}, {int(line or 0)})')
-    kc('focus-window', match='var:role=editor')
 
 
 def kitten():
@@ -634,66 +129,35 @@ def kitten():
 
 
 def run_editor(target, first=None):
-    """alley --editor: the editor pane. Its cell measured, the session's
-    keeper (manage) forked off beside it, then this process becomes the
-    editor, Alley's nvim with its tree. The pane's loop starts it again
-    when it ends."""
-    cell = measure_cell()
-    editor_pid = os.getpid()
-    if os.fork() == 0:
-        os.setsid()                         # no part in the pane's hangup
-        fd = os.open(os.devnull, os.O_RDWR)
-        for i in (0, 1, 2):
-            os.dup2(fd, i)
-        manage(target, first, editor_pid)
-        os._exit(0)
+    """alley --editor: become Alley's nvim, the whole window, in the tree's
+    folder, told the session to bring back (ALLEY_RESTORE) and where to save
+    it (ALLEY_SESSION), the cell's size for images, and where the workspace's
+    folders are. The window's loop starts it again when it ends."""
     root, folders = workspace_root(target)
-    os.chdir(workspace_tree(target) if folders else root)   # the tree's folder: nvim's
-    os.environ['ALLEY_FOLDERS'] = '\n'.join(folders)
-    os.environ['ALLEY_HOME'] = load(target)[2]  # where the terminal under the tree starts
-    os.environ['ALLEY_KITTEN'] = kitten()   # images, drawn by kitty in the editor
-    os.environ['ALLEY_CELL'] = cell or ''   # their size in cells
-    cmd = editor_command()
-    os.execvp(cmd[0], cmd)
-
-
-def manage(target, first, editor_pid):
-    """The session's keeper, beside the editor: it adds the panes the session
-    had (build), lays them out, opens its files (first, a file asked for, in
-    front), then while the editor lives lays the panes out again once they
-    have settled after a change (another window size, a pane opened or
-    closed), and saves the session every SAVE_EVERY seconds. Its own layout
-    is no change to answer: once that has settled the panes stay as they
-    landed, though the plan, from sizes kitty gives in cells, may land a
-    pixel or a step off it; else each layout would call for the next. A
-    change of the window meanwhile is still answered (same_window)."""
     saved = load_session(target)
-    files = list(dict.fromkeys(([first] if first else []) + saved['files']))
-    end = time.time() + 15
-    while time.time() < end and not (os.path.exists(nvim_sock()) and build(load(target)[2], saved)):
-        time.sleep(0.2)
-    for f in reversed(files):               # the first opened last: in front
-        open_file(f)
-    laid = window(tab_state()) if layout() else None   # as its own layout found it
-    seen, changed_at, saved_at = None, None, time.time()
-    while os.getppid() == editor_pid:       # the editor gone, its keeper goes
-        time.sleep(0.3)
-        now = time.time()
-        st = tab_state()
-        sizes = st and sorted((w['id'], w['columns'], w['lines']) for w in st['wins'].values())
-        if sizes != seen:
-            seen, changed_at = sizes, now
-        elif changed_at and now - changed_at > 0.3:
-            # settled: kitty's state in the midst of a change can look like
-            # another layout
-            changed_at = None
-            if laid and same_window(laid, window(st)):
-                laid = None                 # its own layout, landed: let be
-            else:
-                laid = window(st) if layout() else None
-        if now - saved_at > SAVE_EVERY:
-            save_state(target)
-            saved_at = now
+    saved['first'] = first
+    os.chdir(workspace_tree(target) if folders else root)   # the tree's folder: nvim's
+    os.environ.update(
+        ALLEY_FOLDERS='\n'.join(folders),
+        ALLEY_HOME=load(target)[2],         # where the terminal and AI panes start
+        ALLEY_ROOT=root,                    # where the finder and the search look
+        ALLEY_KITTEN=kitten(),              # images, drawn by kitty in the editor
+        ALLEY_CELL=measure_cell() or '',    # their size in cells
+        ALLEY_RESTORE=json.dumps(saved),
+        ALLEY_SESSION=session_file(target),
+        NVIM_APPNAME='alley-nvim')          # the user's own nvim kept out
+    nvim = alleys_nvim()
+    os.execv(nvim, [nvim, '--listen', nvim_sock(), '-u', EDITOR_INIT])
+
+
+def measure_cell():
+    """The cell in pixels, WxH, from this window's terminal."""
+    try:
+        rows, cols, xp, yp = struct.unpack('HHHH', fcntl.ioctl(
+            sys.stdout.fileno(), termios.TIOCGWINSZ, b'\0' * 8))
+    except OSError:
+        return None
+    return f'{xp // cols}x{yp // rows}' if cols and rows and xp and yp else None
 
 
 # ---------------------------------------------------------------- the session
@@ -719,13 +183,9 @@ def write_whole(path, text):
     os.replace(tmp, path)
 
 
-def save_session(target, session):
-    write_whole(session_file(target), json.dumps(dict(session, target=target), indent=1))
-
-
 def load_session(target):
-    """target's session as saved, with only what still exists, and nothing
-    else trusted: {'ai': [{'cwd', 'sid'}], 'files': [path]},
+    """target's session as its nvim saved it (editor/panes.lua), with only
+    what still exists, and nothing else trusted: {'ai': [{'cwd', 'sid'}], 'files': [path]},
     all empty if none was saved."""
     try:
         with open(session_file(target)) as fh:
@@ -761,42 +221,6 @@ def last_target():
     except OSError:
         return None
     return target if target and os.path.exists(target) else None
-
-
-def pane_cwd(w):
-    """The folder a pane is in: its foreground program's (a terminal's shell
-    after a cd), not that of the loop kitty started."""
-    for p in w.get('foreground_processes') or []:
-        if p.get('cwd'):
-            return p['cwd']
-    return w.get('cwd')
-
-
-NVIM_FILES = "join([expand('%:p')] + map(getbufinfo({'buflisted': 1}), 'v:val.name'), \"\\n\")"
-
-
-def editor_files():
-    """The files the editor has open, the one in front first, as nvim says;
-    None when it does not answer."""
-    answer = nvim_remote('--remote-expr', NVIM_FILES)
-    if answer is None:
-        return None
-    return list(dict.fromkeys(f for f in answer.splitlines() if os.path.isfile(f)))
-
-
-def save_state(target):
-    """Save what reopening target should bring back; nothing while the panes
-    are coming or going (the last AI pane is always there), or while the
-    editor does not answer."""
-    st = tab_state()
-    if not st or not find(st, 'ai'):
-        return
-    files = editor_files()
-    if files is None:
-        return
-    save_session(target, {
-        'ai': [{'cwd': pane_cwd(w), 'sid': w.get('user_vars', {}).get('sid')} for w in find(st, 'ai')],
-        'files': files})
 
 
 # ---------------------------------------------------------------- the workspace
@@ -893,36 +317,7 @@ def repo_top(d):
         up = os.path.dirname(up)
 
 
-# ---------------------------------------------------------------- the tree
-
-_ignored = {}   # folder -> (mtime, names git ignores there)
-_git = []       # [path to a real git, or None], found once
-
-
-def measure_cell():
-    """The cell in pixels, WxH, from this pane's terminal; kitty is told it as
-    the pane's user var cell, for plan() to size steps exactly."""
-    try:
-        rows, cols, xp, yp = struct.unpack('HHHH', fcntl.ioctl(
-            sys.stdout.fileno(), termios.TIOCGWINSZ, b'\0' * 8))
-    except OSError:
-        return
-    if cols and rows and xp and yp:
-        cell = f'{xp // cols}x{yp // rows}'
-        kc('set-user-vars', match=f"id:{os.environ.get('KITTY_WINDOW_ID', '0')}", var=[f'cell={cell}'])
-        return cell
-
-
-# ---------------------------------------------------------------- the finder, the search
-
-def pick(what):
-    """alley --pick find|search (ctrl+alt+p, ctrl+alt+f): the editor's own
-    picker (editor/init.lua: mini.pick), a file of the workspace by name or a
-    line holding a text, floating in the editor, which takes the focus."""
-    root = workspace_root(os.environ.get('ALLEY_TARGET') or os.getcwd())[0]
-    nvim_remote('--remote-send', f'<C-\\><C-N><Cmd>lua alley_pick("{what}", [==[{root}]==])<CR>')
-    kc('focus-window', match='var:role=editor')
-
+# ---------------------------------------------------------------- opening
 
 KITTY_PLACES = ('~/.local/kitty.app/bin/kitty', '/Applications/kitty.app/Contents/MacOS/kitty')
 
@@ -947,6 +342,17 @@ def kitty_version(kitty):
     return (int(m[1]), int(m[2])) if m else None
 
 
+def nvim_version(nvim):
+    """(major, minor) of the nvim at path nvim; None if it does not say."""
+    try:
+        out = subprocess.run([nvim, '--version'], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r'NVIM v(\d+)\.(\d+)', out)
+    return (int(m[1]), int(m[2])) if m else None
+
+
 def user_kitty_conf():
     """The user's own kitty.conf, where kitty itself would look for it."""
     dirs = [os.environ.get('KITTY_CONFIG_DIRECTORY'),
@@ -960,59 +366,42 @@ def user_kitty_conf():
 
 
 def open_alley(target):
-    """Open target (docs/workspace.md): write the session and become kitty:
-    the editor | an AI pane (the editor's keeper adds the others, build).
-    Nothing in it ends for good: the editor comes back if it fails, an AI
-    pane goes AI -> shell -> AI. The shell that ran
-    alley gets its prompt back at once, unless ALLEY_DEBUG is set."""
+    """Open target (docs/workspace.md): become kitty, its one window running
+    Alley's nvim (run_editor), again should it end. The shell that ran alley
+    gets its prompt back at once, unless ALLEY_DEBUG is set."""
     target = os.path.realpath(os.path.expanduser(target))
     if not os.path.exists(target):
         sys.exit(f'alley: {target}: no such file or folder')
-    first = None                            # a file to open once the panes are up
+    first = None                            # a file to open, in front
     if os.path.isfile(target) and workspace(target) is None:
         first, target = target, repo_top(os.path.dirname(target))
     _, _, home = load(target)
     kitty = os.path.expanduser(kitty_exe())
     if not shutil.which(kitty):
-        sys.exit('alley: kitty not found')
+        sys.exit('alley: kitty not found (make install gets it)')
     version = kitty_version(kitty)
     if version and version < KITTY_MIN:
         sys.exit(f'alley: {kitty} is kitty {version[0]}.{version[1]}; Alley needs '
                  f'{KITTY_MIN[0]}.{KITTY_MIN[1]} or later (make install gets it)')
+    nvim = alleys_nvim()
+    version = nvim and nvim_version(nvim)
+    if not version or version < NVIM_MIN:
+        sys.exit(f'alley: Alley needs nvim {NVIM_MIN[0]}.{NVIM_MIN[1]} or later (make install gets it)')
     if not os.environ.get('ALLEY_DEBUG'):
         # like any app: the prompt back at once, and kitty's log (notes on
-        # codes the programs in the panes send) kept out of that shell
+        # codes the programs send) kept out of that shell
         if os.fork():
             os._exit(0)
         os.setsid()
         fd = os.open(os.devnull, os.O_RDWR)
         for i in (0, 1, 2):
             os.dup2(fd, i)
-    os.environ.setdefault('ALLEY_AI', 'claude')
-    os.environ['ALLEY_DIR'] = HERE          # kitty.conf's keys find us by it
-    os.environ['ALLEY_TARGET'] = target     # and the finder, the workspace
-    os.environ['ALLEY_TREE_WIDTH'] = str(TREE_COLS)   # the editor's tree, as wide
-    # exec keeps our pid, so kitty's will be this one: its socket's name
-    os.environ['ALLEY_SOCKET'] = f'unix:/tmp/alley-{os.getpid()}'
-    # the first AI pane as saved; the editor's keeper adds the rest (manage,
-    # build)
-    saved = load_session(target)
     remember(target)
-    a = (saved['ai'] or [{}])[0]
-    sid = a.get('sid') or str(uuid.uuid4())
-    q = shlex.quote
-    edit = ' '.join(q(x) for x in me('--editor', target, *([first] if first else [])))
-    session = os.path.join(tempfile.gettempdir(), f'alley-{os.getpid()}.session')
-    with open(session, 'w') as fh:
-        fh.write(f'layout splits\ncd {home}\n'
-                 f'launch --var role=editor --title Alley sh -c {q(f"while :; do {edit}; sleep 1; done")}\n'
-                 f'launch --var role=ai --var sid={sid} --cwd {q(a.get("cwd") or home)} '
-                 f'--location=vsplit sh -c {q(ai_loop(sid))}\n')
-    if os.fork() == 0:                      # tidy the session file away later
-        os.setsid()
-        time.sleep(10)
-        os.unlink(session)
-        os._exit(0)
+    os.environ.setdefault('ALLEY_AI', 'claude')
+    os.environ['ALLEY_DIR'] = HERE          # nvim finds us by it
+    os.environ['ALLEY_TARGET'] = target
+    # exec keeps our pid, so kitty's will be this one: nvim's socket's name
+    os.environ['ALLEY_NVIM'] = os.path.join(tempfile.gettempdir(), f'alley-{os.getpid()}.nvim')
     conf = user_kitty_conf()
     # kitty takes its icon from its config folder: for Alley's window,
     # Alley's (icon/), the user's kitty.conf named all the same; the shells
@@ -1021,31 +410,26 @@ def open_alley(target):
     # gives the icon, for desktops that take icons from there (GNOME)
     mine = os.environ.get('KITTY_CONFIG_DIRECTORY')
     os.environ['KITTY_CONFIG_DIRECTORY'] = os.path.join(HERE, 'icon')
-    args = [kitty] + (['--config', conf] if conf else []) + [
+    q = shlex.quote
+    edit = ' '.join(q(x) for x in me('--editor', target, *([first] if first else [])))
+    os.execv(kitty, [kitty] + (['--config', conf] if conf else []) + [
         '--config', os.path.join(HERE, 'kitty.conf'),
         '-o', f'env=KITTY_CONFIG_DIRECTORY={mine}' if mine else 'env=KITTY_CONFIG_DIRECTORY',
         *(['--class', 'alley'] if sys.platform.startswith('linux') else []),
         '--title', 'Alley', '--start-as', os.environ.get('ALLEY_START_AS') or 'maximized',
-        '--directory', home, '--session', session]
-    os.execv(kitty, args)
+        '--directory', home, 'sh', '-c', f'while :; do {edit}; sleep 1; done'])
 
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
     if cmd == '--editor':
         run_editor(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
-    elif cmd == '--key':
-        key(sys.argv[2])
     elif cmd == '--shell':
         shell()
-    elif cmd == '--layout':
-        layout({'wide': True, 'narrow': False}.get(sys.argv[2]) if len(sys.argv) > 2 else None)
     elif cmd == '--ai':
         ai(sys.argv[2])
     elif cmd == '--open':
         open_file(os.path.abspath(sys.argv[2]))
-    elif cmd == '--pick':
-        pick(sys.argv[2])
     elif cmd in ('-h', '--help'):
         print(__doc__)
     else:

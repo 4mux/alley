@@ -5,6 +5,7 @@
 -- it is instead. make install puts its plugins in its own pack folder
 -- (mini.nvim, nvim-lspconfig), where nvim loads them by itself.
 
+vim.loader.enable()                     -- Lua compiled once and cached: a quicker start
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':h')
 
 vim.o.number = true
@@ -14,7 +15,7 @@ vim.o.laststatus = 3                -- one status line, the window in front's, u
 vim.o.swapfile = false
 vim.cmd('source ' .. vim.fn.fnameescape(here .. '/alley.vim'))   -- the colours
 
--- the finder and the search (ctrl+alt+p, ctrl+alt+f: alley --pick): the files
+-- the finder and the search (ctrl+alt+p, ctrl+alt+f: editor/panes.lua): the files
 -- of the workspace's folder by name, or the lines holding a text, floating
 local ok, pick = pcall(require, 'mini.pick')
 if ok then

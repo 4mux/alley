@@ -1,14 +1,14 @@
 """Alley in a real kitty: one throwaway window, shells in the AI panes, driven
-through its socket and by typing into the tree. Skipped without kitty or a display."""
+through its nvim's socket: the keys and the mouse as nvim takes them
+(nvim_input, nvim_input_mouse), and what shows read back from nvim.
+Skipped without kitty or a display."""
 import json
 import os
-import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 import uuid
@@ -22,14 +22,17 @@ import alley  # noqa: E402
 KITTY = shutil.which('kitty') or next((os.path.expanduser(k) for k in alley.KITTY_PLACES
                                        if os.access(os.path.expanduser(k), os.X_OK)), None)
 KITTY = KITTY if KITTY and (alley.kitty_version(KITTY) or (0, 0)) >= alley.KITTY_MIN else None
+NVIM = alley.alleys_nvim()
+NVIM = NVIM if NVIM and (alley.nvim_version(NVIM) or (0, 0)) >= alley.NVIM_MIN else None
 DISPLAY = sys.platform == 'darwin' or os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
-# Alley's nvim with its plugins (make install): the tree, the finder, the search
+# Alley's nvim plugins (make install): the tree, the finder, the search
 DATA = os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
-PLUGINS = alley.alleys_nvim() and all(os.path.isdir(os.path.join(
-    DATA, 'alley-nvim', 'site', 'pack', 'alley', 'start', p)) for p in ('mini.nvim', 'nvim-tree.lua'))
-# and Python's language server, with an nvim of 0.11.3 or later
-SERVER = PLUGINS and os.path.exists(os.path.join(DATA, 'alley', 'nvim', 'bin', 'nvim')) and (
-    shutil.which('jedi-language-server') or os.path.exists(os.path.join(DATA, 'alley', 'venv', 'bin', 'jedi-language-server')))
+PLUGINS = all(os.path.isdir(os.path.join(DATA, 'alley-nvim', 'site', 'pack', 'alley', 'start', p))
+              for p in ('mini.nvim', 'nvim-tree.lua'))
+# and Python's language server
+SERVER = PLUGINS and (shutil.which('jedi-language-server')
+                      or os.path.exists(os.path.join(DATA, 'alley', 'venv', 'bin', 'jedi-language-server')))
+READY = KITTY and NVIM and PLUGINS and DISPLAY
 
 
 def png(path, w, h, rgb):
@@ -42,8 +45,97 @@ def png(path, w, h, rgb):
                  + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
 
 
-@unittest.skipUnless(KITTY and DISPLAY, 'needs kitty 0.42 or later and a display')
-class InKitty(unittest.TestCase):
+class Alley:
+    """A throwaway Alley on target, and ways to drive it."""
+    def start(self, target, env=None):
+        self.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), target],
+                                      env=dict(os.environ, ALLEY_AI='sh', ALLEY_DEBUG='1', **(env or {})),
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # ALLEY_DEBUG: its pid is kitty's
+        os.environ['ALLEY_NVIM'] = os.path.join(tempfile.gettempdir(), f'alley-{self.kitty.pid}.nvim')
+        end = time.time() + 20
+        while time.time() < end and Alley.lua('#vim.tbl_filter(function(w) return vim.w[w].alley == "ai" end,'
+                                              ' vim.api.nvim_tabpage_list_wins(0))') in ('', '0'):
+            time.sleep(0.2)                 # until its panes are laid down
+        time.sleep(1.5)
+
+    def stop(self):
+        self.kitty.terminate()
+        self.kitty.wait(10)
+
+    @staticmethod
+    def say(expr):
+        return (alley.nvim_remote('--remote-expr', expr) or '').strip()
+
+    @staticmethod
+    def lua(value):
+        """value, a Lua expression, as nvim prints it."""
+        return Alley.say(f"execute({alley.vim_string('lua print(' + value + ')')})")
+
+    def windows(self):
+        """Each of nvim's windows, left to right then top to bottom: (kind,
+        width, height, row, col, window id)."""
+        out = self.lua("vim.json.encode(vim.tbl_map(function(w) local p = vim.api.nvim_win_get_position(w) "
+                       "local b = vim.api.nvim_win_get_buf(w) return { vim.bo[b].filetype == 'NvimTree' and 'tree' "
+                       "or vim.w[w].alley or 'files', vim.api.nvim_win_get_width(w), vim.api.nvim_win_get_height(w), "
+                       "p[1], p[2], w } end, vim.tbl_filter(function(w) return vim.api.nvim_win_get_config(w).relative "
+                       "== '' end, vim.api.nvim_tabpage_list_wins(0))))")
+        return sorted((tuple(w) for w in json.loads(out or '[]')), key=lambda w: (w[4], w[3]))
+
+    def of(self, kind):
+        return [w for w in self.windows() if w[0] == kind]
+
+    KEYS = {'close': '<C-w>', 'new': '<C-S-CR>', 'find': '<C-A-p>', 'search': '<C-A-f>'}
+
+    def key(self, action):
+        """One of Alley's keys, pressed (editor/panes.lua)."""
+        self.say(f"nvim_input({alley.vim_string(self.KEYS[action])})")
+        time.sleep(0.6)
+
+    def pick(self, what):
+        self.key(what)
+        time.sleep(0.3)
+
+    def type(self, keys):
+        alley.nvim_remote('--remote-send', keys)
+        time.sleep(0.5)
+
+    def mouse(self, row, col, action='press', mods='', button='left'):
+        """The mouse at the screen's row and col (from 0), as nvim takes it."""
+        self.say(f"nvim_input_mouse({alley.vim_string(button)}, {alley.vim_string(action)}, "
+                 f"{alley.vim_string(mods)}, 0, {row}, {col})")
+
+    def click(self, row, col):
+        self.mouse(row, col)
+        self.mouse(row, col, 'release')
+        time.sleep(0.8)
+
+    def tree_line(self, name):
+        """The tree's line holding name (from 0), its text, and where name starts in it."""
+        tree = self.of('tree')[0]
+        lines = self.lua("table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf({}), 0, -1, false), "
+                         "'\\n')".format(tree[5])).split('\n')
+        i = next(i for i, line in enumerate(lines) if line.rstrip().endswith(name))
+        return i, lines[i], lines[i].index(name)
+
+    def tree_row(self, name):
+        """The screen row and col of name in the tree."""
+        tree = self.of('tree')[0]
+        i, _, at = self.tree_line(name)
+        return tree[3] + i, tree[4] + at
+
+    def in_front(self):
+        return self.say("expand('%:t')")
+
+    def term_prompt(self):
+        """The last prompt in the terminal under the tree."""
+        term = self.of('term')[0]
+        lines = self.lua("table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf({}), 0, -1, false), "
+                         "'\\n')".format(term[5])).split('\n')
+        return [line.strip() for line in lines if line.strip().endswith('$')][-1]
+
+
+@unittest.skipUnless(READY, 'needs kitty 0.42, Alley\'s nvim and its plugins (make install), a display')
+class InKitty(unittest.TestCase, Alley):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -63,302 +155,156 @@ class InKitty(unittest.TestCase):
         with open(os.path.join(d, 'repo', 'b.py'), 'w') as fh:
             fh.write('from a import plan\n\nplan()\n')
         png(os.path.join(d, 'repo', 'red.png'), 64, 48, (180, 40, 40))
-        png(os.path.join(d, 'repo', 'blue.png'), 48, 64, (40, 60, 180))
-        cls.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), os.path.join(d, 'repo')],
-                                     env=dict(os.environ, ALLEY_AI='sh', ALLEY_DEBUG='1'),  # stays: its pid is kitty's
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.environ['KITTY_LISTEN_ON'] = f'unix:/tmp/alley-{cls.kitty.pid}'
-        end = time.time() + 15
-        while time.time() < end and not (alley.tab_state() or {}).get('wins', {}).get(1, {}).get(
-                'user_vars', {}).get('cell'):
-            time.sleep(0.2)                 # until the editor pane is up and has measured
-        time.sleep(3)                       # and its keeper has laid the panes out
+        cls.env = dict(os.environ)
+        os.environ['XDG_STATE_HOME'] = os.path.join(d, 'state')
+        Alley.start(cls, os.path.join(d, 'repo'))
 
     @classmethod
     def tearDownClass(cls):
-        cls.kitty.terminate()
-        cls.kitty.wait(10)
+        Alley.stop(cls)
+        os.environ.clear()
+        os.environ.update(cls.env)
         cls.tmp.cleanup()
 
-    # helpers
-    def st(self):
-        return alley.tab_state()
-
-    def kinds(self):
-        return sorted(alley.kind(w) for w in self.st()['wins'].values())
-
-    def text(self, kind):
-        w = alley.find(self.st(), kind)
-        return alley.kc('get-text', match=f"id:{w[-1]['id']}").get('data', '') if w else ''
-
-    def focused(self):
-        return next(alley.kind(w) for w in self.st()['wins'].values() if w['is_active'])
-
-    def focus(self, kind, i=0):
-        alley.kc('focus-window', match=f"id:{alley.find(self.st(), kind)[i]['id']}")
-        time.sleep(0.15)
-
-    def press(self, action):
-        """A close or new-window key, run as kitty.conf runs it."""
-        alley.kc('launch', type='background', args=[os.path.join(REPO, 'alley'), '--key', action])
-        time.sleep(1)
-
-    def steps(self, act, settle=1.2):
-        """How many layouts the window passes through while act happens."""
-        def snap():
-            s = self.st()
-            return tuple(sorted((w['id'], w['columns'], w['lines']) for w in s['wins'].values())) if s else ()
-        seen, stop = [snap()], []
-
-        def spy():
-            while not stop:
-                s = snap()
-                if s and s != seen[-1]:
-                    seen.append(s)
-        t = threading.Thread(target=spy)
-        t.start()
-        act()
-        time.sleep(settle)
-        stop.append(1)
-        t.join()
-        return len(seen) - 1
-
-    def pick(self, what):
-        """The finder or the search, opened as kitty.conf's keys open it."""
-        alley.kc('launch', type='background', args=[os.path.join(REPO, 'alley'), '--pick', what])
-        time.sleep(1)
-
-    def editor_says(self, expr):
-        return (alley.nvim_remote('--remote-expr', expr) or '').strip()
-
-    def wide(self):
-        return alley.find(self.st(), 'editor')[0]['columns'] > alley.TREE_COLS + 1
-
-    def row_of(self, text):
-        """The screen row (from 1) and column (from 1) of text in the editor pane."""
-        rows = self.text('editor').split('\n')
-        y = next(i for i, r in enumerate(rows) if text in r)
-        return y + 1, rows[y].index(text) + 2
-
     # tests, in name order
-    def test_1_starts_with_the_editor_narrow_its_tree_in_it(self):
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
-        self.assertFalse(self.wide())
-        editor, ai = (alley.find(self.st(), k)[0] for k in ('editor', 'ai'))
-        self.assertAlmostEqual(editor['columns'], alley.TREE_COLS, delta=1)
-        self.assertEqual(ai['lines'], editor['lines'])                  # both full height
-        if PLUGINS:                                                     # the terminal under the tree
-            kinds = self.editor_says("luaeval('table.concat(vim.tbl_map(function(w) return vim.bo[vim.api"
-                                     ".nvim_win_get_buf(w)].buftype end, vim.api.nvim_tabpage_list_wins(0)), \" \")')")
-            self.assertEqual(kinds, 'nofile terminal')
-            self.assertEqual(self.editor_says("luaeval('vim.wo[vim.api.nvim_tabpage_list_wins(0)[2]].number')"),
-                             'false')                                   # no line numbers in it
-            self.assertIn('repo $', self.text('editor'))                # Alley's prompt, where the panes start
-        if PLUGINS:
-            self.assertIn('a.py', self.text('editor'))
-            self.assertIn('src', self.text('editor'))
+    def test_1_the_tree_over_its_terminal_an_ai_pane_no_file_window(self):
+        wins = self.windows()
+        self.assertEqual([w[0] for w in wins], ['tree', 'term', 'ai'])
+        tree, term, ai = wins
+        self.assertEqual(tree[1], int(os.environ.get('ALLEY_TREE_WIDTH') or 40))
+        self.assertEqual((term[4], term[3] > tree[3]), (tree[4], True))   # under the tree
+        self.assertEqual(self.term_prompt(), 'repo $')                    # where the panes start
 
-    def colours(self, name):
-        """The colours kitty draws name's row of the tree in: its icon's, its own."""
-        rows = alley.kc('get-text', match='var:role=editor', ansi=True)['data'].split('\n')
-        row = next(r for r in rows if re.search(r'm\s*' + re.escape(name) + r'(\x1b|\s|$)', r))
-        found = re.findall(r'38[:;]2[:;]+(\d+)[:;](\d+)[:;](\d+)[^m]*m([^\x1b]*)', row)
-        return ['#%02x%02x%02x' % (int(r), int(g), int(b)) for r, g, b, text in found if text.strip()]
-
-    @unittest.skipUnless(PLUGINS and shutil.which('git'), "needs Alley's nvim, its plugins and git")
+    @unittest.skipUnless(shutil.which('git'), 'needs git')
     def test_1b_the_tree_colours_a_repository_by_its_changes(self):
         time.sleep(1)                       # git asked in the background
-        self.assertEqual(self.colours('changed'), ['#dcb67a', '#3ddbd9'])   # yellow icon, teal: a change
-        self.assertEqual(self.colours('clean'), ['#dcb67a', '#d0d0d0'])     # the text's colour
 
-    def test_2_a_file_opens_beside_the_tree_in_one_move(self):
-        notes = os.path.join(self.d, 'repo', 'src', 'notes.txt')
-        self.assertEqual(self.steps(lambda: alley.open_file(notes)), 1)
-        self.assertTrue(self.wide())
-        self.assertIn('plain text notes', self.text('editor'))
-        self.assertEqual(self.focused(), 'editor')
+        def groups(name):                   # the highlights on name, at its first byte
+            i, line, at = self.tree_line(name)
+            tree = self.of('tree')[0]
+            return self.lua("vim.json.encode(vim.tbl_map(function(e) return e.opts.hl_group end, "
+                            f"vim.inspect_pos(vim.api.nvim_win_get_buf({tree[5]}), {i}, "
+                            f"{len(line[:at].encode())}).extmarks))")
+        self.assertIn('NvimTreeGitFolderDirtyHL', groups('changed'))        # teal: a change
+        self.assertNotIn('NvimTreeGitFolderDirtyHL', groups('clean'))
+        self.assertEqual(self.lua("vim.api.nvim_get_hl(0, { name = 'NvimTreeFolderIcon' }).fg"), str(0xdcb67a))
 
-    @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
+    def test_2_a_file_opens_in_its_window_beside_the_tree(self):
+        alley.open_file(os.path.join(self.d, 'repo', 'src', 'notes.txt'))
+        time.sleep(0.5)
+        self.assertEqual(self.in_front(), 'notes.txt')
+        tree, term, files, ai = self.windows()
+        self.assertEqual([w[0] for w in (tree, term, files, ai)], ['tree', 'term', 'files', 'ai'])
+        self.assertEqual((term[4], term[3] > tree[3]), (tree[4], True))   # the terminal still under the tree
+        self.assertEqual(files[2], ai[2])                                 # both full height
+        self.assertLessEqual(abs(files[1] - ai[1]), 1)                    # and alike in width
+        self.assertEqual(self.term_prompt(), 'repo $')                    # its shell carried on
+
     def test_3_a_click_in_the_tree_opens_a_file(self):
-        y, x = self.row_of('a.py')
-        alley.kc('send-text', match='var:role=editor', data=f'text:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m')
-        time.sleep(1.2)
-        self.assertEqual(self.editor_says("expand('%:t')"), 'a.py')
-        self.assertIn('def plan', self.text('editor'))
+        self.click(*self.tree_row('a.py'))
+        self.assertEqual(self.in_front(), 'a.py')
 
-    @unittest.skipUnless(PLUGINS, "needs Alley's nvim (make install)")
-    def test_4_an_image_opens_beside_the_tree_as_a_file_does(self):
+    def test_4_an_image_opens_as_a_file_does_drawn_by_kitty(self):
         alley.open_file(os.path.join(self.d, 'repo', 'red.png'))
-        time.sleep(1.2)
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
-        self.assertTrue(self.wide())
-        self.assertEqual(self.editor_says("expand('%:t')"), 'red.png')
-        rows = self.text('editor').split('\n')
-        self.assertIn('red.png ×', rows[0])                 # a tab, as a file has
-        cells = [r.split('│', 1)[1] for r in rows if '│' in r]
-        self.assertTrue(any(chr(0x10EEEE) in c for c in cells))   # kitty's image cells, beside the tree
-        self.assertFalse(any(chr(0x10EEEE) in r.split('│', 1)[0] for r in rows if '│' in r))
+        time.sleep(1)
+        self.assertEqual(self.in_front(), 'red.png')
+        cells = self.lua("table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '')")
+        self.assertIn(chr(0x10EEEE), cells)                       # kitty's image cells
+        self.assertIn('red.png', self.lua('alley_tabs()'))         # a tab, as a file has
 
-    def test_5_closing_the_last_file_leaves_the_tree_narrow(self):
-        self.focus('editor')
-        for _ in range(4):                  # notes.txt, a.py, red.png: each tab, then nothing more
-            self.press('close')
-        self.assertFalse(self.wide())
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
-        if PLUGINS:
-            self.assertIn('a.py', self.text('editor'))      # the tree, alone
+    def test_5_closing_the_last_file_closes_its_window(self):
+        for _ in range(3):                  # notes.txt, a.py, red.png
+            self.type(f"<C-\\><C-N><Cmd>{self.lua('vim.api.nvim_win_get_number(' + str(self.of('files')[0][5]) + ')')}wincmd w<CR>")
+            self.key('close')
+        self.assertEqual([w[0] for w in self.windows()], ['tree', 'term', 'ai'])
+        self.assertEqual(self.lua('alley_tabs()'), '%#TabLineFill#')
 
-    def test_6_keys_keep_the_two_panes(self):
-        self.focus('editor')
-        self.press('new')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
-        self.focus('ai')
-        self.press('close')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+    def test_6_close_leaves_the_tree_its_terminal_and_the_last_ai_pane(self):
+        for n in (1, 2, 3):
+            self.type(f'<C-\\><C-N><Cmd>{n}wincmd w<CR>')
+            self.key('close')
+        self.assertEqual([w[0] for w in self.windows()], ['tree', 'term', 'ai'])
 
-    def test_7_new_and_close_ai_panes_share_the_row(self):
-        self.focus('ai')
-        self.assertEqual(self.steps(lambda: self.press('new'), settle=0.2), 1)
-        self.press('new')
-        cols = [w['columns'] for w in alley.find(self.st(), 'ai')]
-        self.assertEqual(len(cols), 3)
-        self.assertLessEqual(max(cols) - min(cols), 2)
-        self.assertEqual(self.steps(lambda: self.press('new'), settle=0.2), 1)    # the 4th: under the 1st
-        st = self.st()
-        first, fourth = (st['wins'][w] for w in alley.ai_columns(st['pairs']['two'])[0])
-        self.assertEqual(fourth['columns'], first['columns'])
-        self.assertLessEqual(abs(fourth['lines'] - first['lines']), 1)
-        self.focus('ai', 1)
+    def test_7_ai_panes_side_by_side_to_three_then_in_rows(self):
+        for _ in range(3):
+            self.key('new')
+        ai = self.of('ai')
+        self.assertEqual(len({w[4] for w in ai}), 3)                         # three columns
+        first = [w for w in ai if w[4] == ai[0][4]]
+        self.assertEqual(len(first), 2)                                      # the 4th under the 1st
+        self.assertLessEqual(abs(first[0][2] - first[1][2]), 1)              # sharing its height
+        self.assertTrue(all(abs(w[1] - ai[0][1]) <= 1 for w in ai))          # all alike in width
+        self.type(f'<C-\\><C-N><Cmd>{len(self.windows())}wincmd w<CR>')
         for _ in range(4):
-            self.press('close')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+            self.key('close')
+        self.assertEqual(len(self.of('ai')), 1)
 
-    def prompt(self):
-        rows = [r.strip() for r in self.text('editor').split('\n')]
-        return [r for r in rows if r.endswith('$')][-1]
-
-    def select(self, name):
-        """The tree's cursor on name, as moving it there does."""
-        alley.nvim_remote('--remote-send', '<C-\\><C-N><Cmd>1wincmd w<CR>')
-        lines = self.editor_says('join(getbufline(winbufnr(1), 1, "$"), "\n")').split('\n')
-        row = next(i for i, line in enumerate(lines) if line.rstrip().endswith(name)) + 1
-        alley.nvim_remote('--remote-send', f'<Cmd>call cursor({row}, 1)<CR>')
-        time.sleep(0.8)
-
-    @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
     def test_8_the_terminal_follows_the_tree_to_the_repository(self):
-        self.assertEqual(self.prompt(), 'repo $')
-        self.select('lib')                  # a repository of its own
-        self.assertEqual(self.prompt(), 'lib $')
-        self.select('a.py')                 # the outer one's
-        self.assertEqual(self.prompt(), 'repo $')
-        term = self.editor_says("luaeval('vim.bo[vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_list_wins(0)[2])].channel')")
-        alley.nvim_remote('--remote-expr', f'chansend({term}, "sleep 2\r")')
-        time.sleep(0.3)
-        self.select('lib')                  # the shell busy: nothing typed into it
-        time.sleep(2)
-        self.assertEqual(self.prompt(), 'repo $')
+        self.type('<C-\\><C-N><Cmd>1wincmd w<CR>')
+        self.click(*self.tree_row('lib'))   # a repository of its own
+        self.assertEqual(self.term_prompt(), 'lib $')
+        self.type('<C-\\><C-N><Cmd>1wincmd w<CR>')
+        self.click(*self.tree_row('a.py'))  # the outer one's
+        self.assertEqual(self.term_prompt(), 'repo $')
 
-    @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
-    def test_9_finder_opens_a_file_beside_the_tree(self):
-        self.focus('ai')
+    def test_9_finder_opens_a_file(self):
         self.pick('find')
-        self.assertEqual(self.focused(), 'editor')
-        alley.kc('send-text', match='var:role=editor', data='text:notes')
-        time.sleep(0.7)
-        alley.kc('send-text', match='var:role=editor', data='text:\r')
-        time.sleep(1.5)
-        self.assertEqual(self.editor_says("expand('%:t')"), 'notes.txt')
-        self.assertTrue(self.wide())
+        self.type('notes')
+        self.type('<CR>')
+        self.assertEqual(self.in_front(), 'notes.txt')
 
-    @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
     def test_9b_search_opens_the_file_at_the_line(self):
         self.pick('search')
-        alley.kc('send-text', match='var:role=editor', data='text:return 1')
-        time.sleep(1)
-        alley.kc('send-text', match='var:role=editor', data='text:\r')
-        time.sleep(1.5)
-        self.assertEqual(self.editor_says("expand('%:t') . ':' . line('.')"), 'a.py:2')
+        self.type('return 1')
+        time.sleep(0.5)
+        self.type('<CR>')
+        self.assertEqual(self.say("expand('%:t') . ':' . line('.')"), 'a.py:2')
 
-    @unittest.skipUnless(SERVER, 'needs nvim 0.11.3 and jedi-language-server (make install)')
+    @unittest.skipUnless(SERVER, 'needs jedi-language-server (make install)')
     def test_9e_ctrl_hover_underlines_what_has_a_definition(self):
         alley.open_file(os.path.join(self.d, 'repo', 'b.py'))
         time.sleep(4)                       # the language server up
-        rows = self.text('editor').split('\n')
-        y = next(i for i, r in enumerate(rows) if r.rstrip().endswith('3 plan()'))
-        x = rows[y].rindex('plan') + 2      # a cell inside the name, counted from 1
-        underlined = lambda: self.editor_says(
-            "luaeval('#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace(\"alley-hover\"), 0, -1, {})')")
-        move = lambda button, x: alley.kc('send-text', match='var:role=editor',
-                                          data=f'text:\x1b[<{button};{x};{y + 1}M')
-        move(51, x)                         # the mouse moving, ctrl held
+        files = self.of('files')[0]
+        row, col = files[3] + 2, files[4] + 4 + 1          # 'plan' on line 3, past the numbers
+        underlined = lambda: self.lua('#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("alley-hover"), 0, -1, {})')
+        self.mouse(row, col, 'move', 'C', 'move')
         time.sleep(1.5)
         self.assertEqual(underlined(), '1')
-        move(35, x + 1)                     # moving on a cell, ctrl let go (nvim
-                                            # takes no move within one cell)
+        self.mouse(row, col + 1, 'move', '', 'move')
         time.sleep(0.5)
         self.assertEqual(underlined(), '0')
 
-    @unittest.skipUnless(SERVER, 'needs nvim 0.11.3 and jedi-language-server (make install)')
+    @unittest.skipUnless(SERVER, 'needs jedi-language-server (make install)')
     def test_9f_a_jump_goes_to_another_file_in_a_new_tab(self):
         alley.open_file(os.path.join(self.d, 'repo', 'b.py'))
         time.sleep(4)
-        self.editor_says("luaeval('vim.api.nvim_win_set_cursor(0, {3, 0}) or vim.lsp.buf.definition()')")
+        self.lua('vim.api.nvim_win_set_cursor(0, {3, 0}) or vim.lsp.buf.definition()')
         time.sleep(2)
-        self.assertEqual(self.editor_says("expand('%:t') . ':' . line('.')"), 'a.py:1')
-        tabs = self.text('editor').split('\n')[0]          # the editor's tabs, along its top
-        self.assertIn('b.py ×', tabs)
-        self.assertIn('a.py ×', tabs)
+        self.assertEqual(self.say("expand('%:t') . ':' . line('.')"), 'a.py:1')
+        tabs = self.lua('alley_tabs()')
+        self.assertIn('b.py', tabs)
+        self.assertIn('a.py', tabs)
 
-    def test_9g_close_key_in_the_editor_closes_the_file_in_front(self):
+    def test_9g_close_key_in_the_file_window_closes_the_file_in_front(self):
         alley.open_file(os.path.join(self.d, 'repo', 'a.py'))
-        time.sleep(1)
         alley.open_file(os.path.join(self.d, 'repo', 'b.py'))
-        time.sleep(1)
-        self.focus('editor')
-        self.press('close')                 # two or more open: the one in front goes
-        tabs = self.text('editor').split('\n')[0]
+        time.sleep(0.5)
+        self.key('close')                   # two or more open: the one in front goes
+        tabs = self.lua('alley_tabs()')
         self.assertNotIn('b.py', tabs)
         self.assertIn('a.py', tabs)
-        for _ in range(4):                  # down to none: the tree alone, narrow
-            self.press('close')
-        self.assertFalse(self.wide())
 
-    def test_9y_a_layout_that_lands_off_is_left_there_not_chased(self):
-        # the plan's figures off (a cell 1 pixel wide makes each resize
-        # overshoot), as a window of no whole number of cells (macOS,
-        # maximized) can make them: after a window's change, kitty scales the
-        # panes and Alley lays them out once, whatever they land at
-        st = self.st()
-        editor = alley.find(st, 'editor')[0]
-        cell, wide = editor['user_vars']['cell'], sum(w['columns'] for w in st['wins'].values())
-        alley.kc('set-user-vars', match=f"id:{editor['id']}", var=[f"cell=1x{cell.split('x')[1]}"])
-        try:
-            alley.kc('resize-os-window', match=f"id:{editor['id']}", action='resize', unit='cells',
-                     width=wide - 40, height=45)
-            seen, end = [], time.time() + 4
-            while time.time() < end:
-                sizes = sorted((w['id'], w['columns']) for w in self.st()['wins'].values())
-                if not seen or seen[-1] != sizes:
-                    seen.append(sizes)
-                time.sleep(0.05)
-            self.assertLessEqual(len(seen), 3)      # as it was, scaled by kitty, laid out
-        finally:
-            alley.kc('set-user-vars', match=f"id:{editor['id']}", var=[f'cell={cell}'])
-
-    def test_9z_a_resized_window_is_laid_out_again(self):
-        for cols in (150, 230):                     # narrower, then wider
-            alley.kc('resize-os-window', match='var:role=editor', action='resize', unit='cells',
-                     width=cols, height=45)
-            time.sleep(1.8)
-            self.assertAlmostEqual(alley.find(self.st(), 'editor')[0]['columns'], alley.TREE_COLS, delta=1)
+    def test_9z_another_window_size_lays_the_panes_out_again(self):
+        tree = self.of('tree')[0]
+        self.lua(f'vim.api.nvim_win_set_width({tree[5]}, 10)')
+        self.say("execute('doautocmd VimResized')")
+        self.assertEqual(self.of('tree')[0][1], tree[1])
 
 
-@unittest.skipUnless(KITTY and DISPLAY, 'needs kitty 0.42 or later and a display')
-class Reopened(unittest.TestCase):
-    """Alley opened on a saved session: its panes, their folders and
-    conversations, and the editor's file as they were; and saved again as it
-    runs."""
+@unittest.skipUnless(READY, 'needs kitty 0.42, Alley\'s nvim and its plugins (make install), a display')
+class Reopened(unittest.TestCase, Alley):
+    """Alley opened on a saved session: its AI panes, their folders and
+    conversations, and the files as they were; and saved again as it runs."""
     SIDS = [str(uuid.uuid4()), str(uuid.uuid4())]
 
     @classmethod
@@ -371,40 +317,33 @@ class Reopened(unittest.TestCase):
         cls.notes = os.path.join(cls.src, 'notes.txt')
         with open(cls.notes, 'w') as fh:
             fh.write('plain text notes\n')
-        cls.env = dict(os.environ, XDG_STATE_HOME=os.path.join(d, 'state'), ALLEY_AI='sh', ALLEY_DEBUG='1')
-        os.environ['XDG_STATE_HOME'] = cls.env['XDG_STATE_HOME']
+        cls.env = dict(os.environ)
+        os.environ['XDG_STATE_HOME'] = os.path.join(d, 'state')
         cls.saved = {'ai': [{'cwd': cls.repo, 'sid': cls.SIDS[0]}, {'cwd': cls.src, 'sid': cls.SIDS[1]}],
                      'files': [cls.notes]}
-        alley.save_session(cls.repo, cls.saved)
-        cls.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), cls.repo], env=cls.env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.environ['KITTY_LISTEN_ON'] = f'unix:/tmp/alley-{cls.kitty.pid}'
-        end = time.time() + 20
-        while time.time() < end and len((alley.tab_state() or {}).get('wins', {})) < 3:
-            time.sleep(0.2)
-        time.sleep(3)
+        os.makedirs(alley.state_dir())
+        with open(alley.session_file(cls.repo), 'w') as fh:
+            json.dump(dict(cls.saved, target=cls.repo), fh)
+        Alley.start(cls, cls.repo)
 
     @classmethod
     def tearDownClass(cls):
-        cls.kitty.terminate()
-        cls.kitty.wait(10)
+        Alley.stop(cls)
+        os.environ.clear()
+        os.environ.update(cls.env)
         cls.tmp.cleanup()
 
-    def test_1_panes_folders_and_conversations_back(self):
-        st = alley.tab_state()
-        self.assertEqual(sorted(alley.kind(w) for w in st['wins'].values()),
-                         ['ai', 'ai', 'editor'])
-        ai = alley.find(st, 'ai')
-        self.assertEqual([w['user_vars'].get('sid') for w in ai], self.SIDS)
-        self.assertEqual([alley.pane_cwd(w) for w in ai], [self.repo, self.src])
+    def test_1_ai_panes_folders_and_conversations_back(self):
+        ai = [w[5] for w in self.of('ai')]
+        self.assertEqual([self.lua(f'vim.w[{w}].alley_sid') for w in ai], self.SIDS)
+        self.assertEqual([self.lua(f'vim.w[{w}].alley_cwd') for w in ai], [self.repo, self.src])
 
-    def test_2_the_editors_file_back_the_pane_wide(self):
-        st = alley.tab_state()
-        self.assertGreater(alley.find(st, 'editor')[0]['columns'], alley.TREE_COLS + 1)
-        self.assertIn('plain text notes', alley.kc('get-text', match='var:role=editor').get('data', ''))
+    def test_2_the_files_back(self):
+        files = self.of('files')[0]
+        self.assertEqual(self.lua(f'vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf({files[5]}))'), self.notes)
 
     def test_3_saved_again_as_it_runs(self):
-        time.sleep(alley.SAVE_EVERY + 2)
+        time.sleep(6)
         again = alley.load_session(self.repo)
         self.assertEqual((again['ai'], again['files']), (self.saved['ai'], self.saved['files']))
 

@@ -85,7 +85,7 @@ else
     mv "$alley/$release" "$alley/nvim"
     echo "nvim: $alley/nvim/bin/nvim"
   else
-    echo "nvim: none for $(uname) $(uname -m); the editor pane uses vim or vi, with no tree"
+    echo "nvim: none for $(uname) $(uname -m); Alley needs one (0.12 or later)"
   fi
 fi
 

@@ -1,23 +1,12 @@
-" Alley's colours for nvim and vim, in its theme: Alley's nvim has them
-" (editor/init.lua); vim, when the user's vimrc chose no colour scheme
-" (alley.py, editor_command).
-" Exact colours (termguicolors): the terminal's 16 would turn yellow
-" keywords near white.
+" Alley's colours for its nvim, in its theme (editor/init.lua). Exact colours
+" (termguicolors): the terminal's 16 would turn yellow keywords near white.
 
 highlight clear
 if exists('syntax_on')
   syntax reset
 endif
 let g:colors_name = 'alley'
-
-if has('termguicolors')
-  if !has('nvim')
-    " vim sends exact colours only where it is told how
-    let &t_8f = "\<Esc>[38;2;%lu;%lu;%lum"
-    let &t_8b = "\<Esc>[48;2;%lu;%lu;%lum"
-  endif
-  set termguicolors
-endif
+set termguicolors
 
 " the window: the terminal's own background, Alley's text
 highlight Normal       guifg=#d0d0d0 guibg=NONE

@@ -6,7 +6,7 @@ AI ?= claude
 help: ## this list
 	@awk -F ':.*## ' '/^[a-z]+:.*## /{printf "  make %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-install: ## kitty if missing, `alley` in PREFIX/bin (default ~/.local) and on PATH
+install: ## kitty and nvim if missing, nvim's plugins, `alley` in PREFIX/bin (default ~/.local) and on PATH
 	@sh ./install.sh "$(PREFIX)"
 
 uninstall: ## remove the `alley` link from PREFIX/bin, its desktop entry, Alley's nvim, its plugins and python environment

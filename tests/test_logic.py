@@ -126,9 +126,9 @@ class Session(Folder):
     def test_saved_and_loaded_with_only_what_still_exists(self):
         os.makedirs(self.p('repo', 'src'))
         f = write(self.p('repo', 'a.txt'))
-        alley.save_session(self.p('repo'), {
+        write(alley.session_file(self.p('repo')), json.dumps({       # as Alley's nvim saves it
             'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': self.p('gone'), 'sid': 'junk'}],
-            'files': [f, self.p('gone.txt')]})
+            'files': [f, self.p('gone.txt')], 'target': self.p('repo')}))
         self.assertEqual(alley.load_session(self.p('repo')), {
             'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': None, 'sid': None}],
             'files': [f]})
@@ -181,43 +181,17 @@ SERVERS = NVIM and NVIM >= (0, 11, 3)          # language servers: vim.lsp.confi
 
 class Editor(unittest.TestCase):
     def setUp(self):
-        self.env, self.editor = dict(os.environ), alley.editor
+        self.env = dict(os.environ)
 
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self.env)
-        alley.editor = self.editor
-
-    def using(self, cmd, own=False):
-        alley.editor = lambda: (cmd, own)
 
     def headless(self, path, more=(), args=()):
-        """Alley's nvim on path, headless, with args before the files."""
-        self.using([alley.alleys_nvim(), '--headless'])
-        cmd = alley.editor_command([path, *more])
-        i = cmd.index('--listen')
-        del cmd[i:i + 2]
-        files = 1 + len(more)
-        return cmd[:-files] + list(args) + cmd[-files:]
-
-    def test_alleys_nvim_is_its_own(self):
-        self.using(['nvim'])
-        self.assertEqual(alley.editor_command(['/a.py', '/b.py'], 12),
-                         ['env', 'NVIM_APPNAME=alley-nvim', 'nvim', '--listen', alley.nvim_sock(),
-                          '-u', alley.EDITOR_INIT, '+12', '/a.py', '/b.py'])
-
-    def test_vim_numbers_the_lines_and_takes_alleys_colours(self):
-        self.using(['vim'])
-        cmd = alley.editor_command(['/a.py'])
-        self.assertEqual(cmd[:3] + cmd[-1:], ['vim', '--cmd', 'set number', '/a.py'])
-        self.assertIn(alley.EDITOR_COLOURS, cmd[4])
-
-    def test_alley_editor_run_as_it_is(self):
-        os.environ['ALLEY_EDITOR'] = '/opt/bin/nvim -u NONE'
-        self.assertEqual(alley.editor_command(['/a.py']),
-                         ['/opt/bin/nvim', '-u', 'NONE', '--listen', alley.nvim_sock(), '/a.py'])
-        os.environ['ALLEY_EDITOR'] = 'vim'
-        self.assertEqual(alley.editor_command(['/a.py']), ['vim', '/a.py'])
+        """Alley's nvim on path (and more), headless, as alley --editor starts
+        it, with args before the files."""
+        os.environ['NVIM_APPNAME'] = 'alley-nvim'
+        return [alley.alleys_nvim(), '--headless', '-u', alley.EDITOR_INIT, *args, path, *more]
 
     @unittest.skipUnless(NVIM, 'needs nvim')
     def test_the_users_own_nvim_config_stays_out(self):
@@ -327,10 +301,6 @@ io.stdout:write(table.concat(names, '|'))
             with open(os.path.join(alley.HERE, f)) as fh:
                 self.assertIn('alley/venv', fh.read(), f)
 
-    def test_vi_as_it_is(self):
-        self.using(['vi'])
-        self.assertEqual(alley.editor_command(['/a.py']), ['vi', '/a.py'])
-
 
 class Prompt(Folder):
     def prompt(self, d):
@@ -370,146 +340,6 @@ class Prompt(Folder):
     def test_the_users_own_short_forms_kept(self):
         write(self.p('.bashrc'), "alias gst='git status -sb'\n")
         self.assertEqual(self.aliases()[0], "alias gst='git status -sb'")
-
-
-# ------------------------------------------------------------- layout plans
-
-CELL = (9, 18)
-
-
-def win(i, role, cols, lines):
-    return {'id': i, 'user_vars': {'role': role}, 'columns': cols, 'lines': lines}
-
-
-def state(pairs, wins):
-    ids = iter(range(1, 100))
-
-    def number(n):
-        if isinstance(n, dict):
-            return {**n, 'pair': next(ids), 'one': number(n['one']), 'two': number(n['two'])}
-        return n
-    return {'wins': {w['id']: w for w in wins}, 'pairs': number(pairs),
-            'layout': 'splits', 'cell': CELL}
-
-
-def split(h, bias, one, two):
-    return {'h': h, 'bias': bias, 'one': one, 'two': two}
-
-
-def chain(ids):
-    """Panes side by side as key() builds them, each new one after the last:
-    a | (b | (c ...))."""
-    return ids[0] if len(ids) == 1 else split(True, 0.5, ids[0], chain(ids[1:]))
-
-
-def apply(st, cmds, extent):
-    """kitty's arithmetic: a resize of window w moves the split _moved_by finds,
-    by (cell + 1 px) of the whole window per step, the sign by w's side."""
-    pairs = {}
-
-    def walk(n):
-        if isinstance(n, dict):
-            pairs[n['pair']] = n
-            walk(n['one'])
-            walk(n['two'])
-    walk(st['pairs'])
-    for cmd, p in cmds:
-        h = p['axis'] == 'horizontal'
-        w = int(p['match'][3:])
-        n = pairs[alley._moved_by(st['pairs'], w, h)]
-        side = 1 if w in alley.leaves(n['one']) else -1
-        step = (CELL[0] + 1) / extent[0] if h else (CELL[1] + 1) / extent[1]
-        n['bias'] = max(0.1, min(0.9, n['bias'] + side * p['increment'] * step))
-
-
-class Plan(unittest.TestCase):
-    def base(self, ai=1):
-        """editor | AI row, at the sizes kitty gives at first."""
-        wins = [win(1, 'editor', 106, 53), win(2, 'ai', 106, 53)]
-        ids = [2] + [10 + i for i in range(ai - 1)]
-        wins += [win(i, 'ai', 50, 53) for i in ids[1:]]
-        return state(split(True, 0.5, 1, chain(ids)), wins)
-
-    def grow(self, st, new):
-        """st with an AI pane, window id new, opened where it goes."""
-        beside, h = alley.where(st)
-        st = alley.foresee_split(st, beside, 'ai', h)
-        st['wins'][new] = {**st['wins'].pop(-1), 'id': new}
-
-        def name(n):
-            if isinstance(n, dict):
-                return {**n, 'pair': n.get('pair', 100 + new), 'one': name(n['one']), 'two': name(n['two'])}
-            return new if n == -1 else n
-        st['pairs'] = name(st['pairs'])
-        return st
-
-    def check(self, st, wide=False):
-        ext = alley.extent(st)
-        apply(st, alley.plan(st, wide=wide), ext)
-        return st['pairs'], ext[0] / CELL[0]
-
-    def test_editor_narrow_the_tree_alone(self):
-        root, W = self.check(self.base())
-        self.assertAlmostEqual(root['bias'] * W, alley.TREE_COLS, delta=1.5)
-
-    def test_a_file_as_wide_as_a_column_of_ai_panes(self):
-        for ai in (1, 3):
-            root, W = self.check(self.base(ai=ai), wide=True)
-            column = (W - alley.TREE_COLS) / (ai + 1)
-            self.assertAlmostEqual(root['bias'] * W, alley.TREE_COLS + column, delta=1.5)
-
-    def test_ai_panes_share_equally(self):
-        root, _ = self.check(self.base(ai=3))
-        row = root['two']                               # a | (b | c)
-        self.assertAlmostEqual(row['bias'], 1 / 3, delta=0.02)
-        self.assertAlmostEqual(row['two']['bias'], 1 / 2, delta=0.02)
-
-    def test_planned_twice_moves_nothing(self):
-        st = self.base(ai=2)
-        ext = alley.extent(st)
-        apply(st, alley.plan(st, wide=True), ext)
-        self.assertEqual(alley.plan(st, ext, wide=True), [])
-
-    def test_foresee_split_and_close(self):
-        st = self.base()
-        after = alley.foresee_split(st, 2, 'ai')
-        self.assertEqual(after['pairs']['two']['two'], -1)
-        back = alley.foresee_close(after, -1)
-        self.assertEqual(back['pairs']['two'], 2)
-
-    def test_ai_panes_side_by_side_to_three_then_under_them(self):
-        st = self.base()
-        for new in range(20, 26):                       # the 2nd to the 7th
-            st = self.grow(st, new)
-        self.assertEqual(alley.ai_columns(st['pairs']['two']), [[2, 22, 25], [20, 23], [21, 24]])
-
-    def test_ai_columns_even_out_rows_and_widths(self):
-        st = self.base()
-        for new in range(20, 24):                       # five: two rows
-            st = self.grow(st, new)
-        ext = alley.extent(st)
-        apply(st, alley.plan(st), ext)
-        row = st['pairs']['two']                        # (2 over 22) | ((20 over 23) | 21)
-        self.assertAlmostEqual(row['bias'], 1 / 3, delta=0.02)
-        self.assertAlmostEqual(row['one']['bias'], 1 / 2, delta=0.03)
-
-    def test_the_same_window_after_a_layout_not_after_its_change(self):
-        st = self.base(ai=2)
-        before = alley.window(st)
-        apply(st, alley.plan(st, wide=True), alley.extent(st))
-        self.assertTrue(alley.same_window(before, alley.window(st)))     # its own layout
-        wider = self.base(ai=2)
-        for w in wider['wins'].values():
-            w['columns'] += 20
-        self.assertFalse(alley.same_window(before, alley.window(wider)))  # the window's change
-        self.assertFalse(alley.same_window(before, alley.window(self.base(ai=3))))  # another pane
-
-    def test_close_plans_only_through_splits_that_survive(self):
-        st = self.base(ai=3)
-        after = alley.foresee_close(st, 10)
-        for _, p in alley.plan(after, alley.extent(st), also=st):
-            w, h = int(p['match'][3:]), p['axis'] == 'horizontal'
-            self.assertEqual(alley._moved_by(st['pairs'], w, h), alley._moved_by(after['pairs'], w, h))
 
 
 if __name__ == '__main__':
