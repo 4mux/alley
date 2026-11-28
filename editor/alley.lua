@@ -20,81 +20,23 @@ local function is_tree(win)
   return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == 'NvimTree'
 end
 
-local function is_term(win)            -- the terminal under the tree
-  return vim.w[win].alley_term == true
-end
-
--- the windows for files: not the tree, its terminal, or a floating one (a picker)
+-- the windows for files: neither the tree nor a floating one (a picker)
 local function editor_windows()
   return vim.tbl_filter(function(win)
-    return not is_tree(win) and not is_term(win) and vim.api.nvim_win_get_config(win).relative == ''
+    return not is_tree(win) and vim.api.nvim_win_get_config(win).relative == ''
   end, vim.api.nvim_tabpage_list_wins(0))
 end
 
--- the tree its own width, and the terminal under it its share of the
--- height, as nvim shares the room out anew (a window opened, the pane
--- wider or narrower)
-local TERM_SHARE = 0.30
+-- the tree its own width, as nvim shares the room out anew (a window
+-- opened, the pane wider or narrower)
 local function tree_width()
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     if is_tree(win) and #editor_windows() > 0 then
       vim.api.nvim_win_set_width(win, TREE_WIDTH)
-    elseif is_term(win) then
-      vim.api.nvim_win_set_height(win, math.floor(vim.o.lines * TERM_SHARE))
     end
   end
 end
 vim.api.nvim_create_autocmd('VimResized', { callback = tree_width })
-
--- the terminal: Alley's shell (alley --shell: the user's, with Alley's
--- prompt), where the panes start (ALLEY_HOME); one that exits gives way to a
--- new one. Not a file: no tab, and the close key leaves it be
-local followed                         -- the folder the terminal was last sent to (follow)
-local function terminal(win)
-  local old = vim.api.nvim_win_get_buf(win)
-  followed = vim.env.ALLEY_HOME or vim.fn.getcwd()
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_win_set_buf(win, buf)
-  vim.wo[win][0].number = false         -- no line numbers in a terminal
-  vim.wo[win][0].signcolumn = 'no'
-  vim.api.nvim_buf_call(buf, function()
-    vim.fn.jobstart(alley and { alley, '--shell' } or { vim.o.shell }, {
-      term = true,
-      cwd = followed,
-      on_exit = function()
-        vim.schedule(function()
-          if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
-            terminal(win)
-          end
-        end)
-      end,
-    })
-  end)
-  if vim.api.nvim_buf_is_valid(old) and vim.bo[old].buftype == 'terminal' then
-    vim.api.nvim_buf_delete(old, { force = true })
-  end
-end
-
--- the terminal under the tree, the cursor left in the tree
-local function under_tree(tree_win)
-  vim.api.nvim_set_current_win(tree_win)
-  vim.cmd('belowright split')
-  local win = vim.api.nvim_get_current_win()
-  vim.w[win].alley_term = true
-  vim.wo[win].winfixheight = true
-  terminal(win)
-  tree_width()
-  vim.api.nvim_set_current_win(tree_win)
-end
-
--- in the terminal, typing goes to it
-vim.api.nvim_create_autocmd('WinEnter', {
-  callback = function()
-    if is_term(vim.api.nvim_get_current_win()) then
-      vim.cmd('startinsert')
-    end
-  end,
-})
 
 -- a window to open a file in: one there is, else a new one beside the tree,
 -- the pane widened first, and nvim given the moment to see it wider
@@ -224,7 +166,7 @@ vim.api.nvim_create_autocmd('WinClosed', {
   end,
 })
 
--- what the tree hides (besides dot-files and what git ignores)
+-- what the tree hides (besides dot-files)
 local HIDE = { ['.git'] = 1, __pycache__ = 1, node_modules = 1, ['.venv'] = 1,
                ['.mypy_cache'] = 1, ['.pytest_cache'] = 1 }
 local function hidden(path)
@@ -282,8 +224,14 @@ if has_tree then
 
   require('nvim-tree').setup({
     view = { width = TREE_WIDTH },
+    -- only what went wrong said: its "…/kk was properly created", the whole
+    -- path, overflows the narrow pane, and nvim would wait for Enter
+    notify = { threshold = vim.log.levels.WARN },
     update_focused_file = { enable = true },
-    filters = { dotfiles = true, custom = hidden },
+    -- what git ignores shown, faint (editor/alley.vim), not hidden: nvim-tree
+    -- learns a repository's ignores only once it looks inside, so a folder
+    -- would vanish under the hand that just made a file in it
+    filters = { dotfiles = true, git_ignored = false, custom = hidden },
     -- lines joining each entry to its folder. A workspace's folders are links
     -- (alley.py, workspace_tree), drawn as the folders they lead to
     renderer = {
@@ -305,33 +253,38 @@ if has_tree then
     },
     on_attach = function(buf)
       tree.config.mappings.default_on_attach(buf)
-      -- a file opens beside the tree, a folder opens or closes; one click is enough
-      local function open()
+      -- a file opens beside the tree, a folder opens or closes; one click is
+      -- enough. A click leaves the cursor in the tree, to go on there (delete,
+      -- rename, another file), as an explorer does; Enter, o or a double click
+      -- takes it to the file
+      local function open(stay)
         local node = tree.tree.get_node_under_cursor()
         if node and node.type == 'file' then
+          local here = vim.api.nvim_get_current_win()
           alley_edit(node.absolute_path)
+          if stay then
+            vim.api.nvim_set_current_win(here)
+          end
         else
           tree.node.open.edit()
         end
       end
-      for _, k in ipairs({ '<CR>', 'o', '<LeftRelease>', '<2-LeftMouse>' }) do
-        vim.keymap.set('n', k, open, { buffer = buf, nowait = true })
+      for k, stay in pairs({ ['<CR>'] = false, o = false, ['<2-LeftMouse>'] = false, ['<LeftRelease>'] = true }) do
+        vim.keymap.set('n', k, function() open(stay) end, { buffer = buf, nowait = true })
       end
     end,
   })
-  -- the terminal follows the tree's selection, 0.25 s after it stops
-  -- moving: to the top of the git repository holding it, looking no higher
-  -- than the workspace's folder it is in (ALLEY_FOLDERS; a folder's own:
-  -- nvim's), else to its folder; and only while the shell waits at its
-  -- prompt, nothing running under it. Typed in: the line cleared (ctrl-e,
-  -- space, ctrl-u: bash rings at ctrl-u on an empty line), the cd, a space
-  -- before it keeping it out of the shell's history, then ctrl-l, which
-  -- clears the screen
+  -- the terminal (kitty's pane under the editor) follows the tree's
+  -- selection, 0.25 s after it stops moving: to the top of the git
+  -- repository holding it, looking no higher than the workspace's folder it
+  -- is in (ALLEY_FOLDERS; a folder's own: nvim's), else to its folder.
+  -- alley --follow types the cd, while the shell waits at its prompt; a
+  -- folder it could not go to is tried again on the next move
   local FOLDERS = vim.split(vim.env.ALLEY_FOLDERS or '', '\n', { trimempty = true })
+  local followed                        -- the folder the terminal was last sent to
   local function follow()
     local node = tree.tree.get_node_under_cursor()
-    local win = vim.tbl_filter(is_term, vim.api.nvim_tabpage_list_wins(0))[1]
-    if not node or not node.absolute_path or not win then
+    if not node or not node.absolute_path or not alley then
       return
     end
     local path = vim.uv.fs_realpath(node.absolute_path)   -- a workspace's links, followed
@@ -347,13 +300,14 @@ if has_tree then
     end
     local git = vim.fs.find('.git', { upward = true, path = folder, stop = vim.fs.dirname(limit) })[1]
     local to = git and vim.fs.dirname(git) or folder
-    local buf = vim.api.nvim_win_get_buf(win)
-    local ok, pid = pcall(vim.fn.jobpid, vim.bo[buf].channel)
-    if not ok or to == followed or #vim.api.nvim_get_proc_children(pid) > 0 then
+    if to == followed then
       return
     end
-    followed = to
-    vim.api.nvim_chan_send(vim.bo[buf].channel, "\5 \21 cd -- '" .. to:gsub("'", "'\\''") .. "'\r\12")
+    vim.system({ alley, '--follow', to }, {}, function(r)
+      if r.code == 0 then
+        followed = to
+      end
+    end)
   end
   local settle = vim.uv.new_timer()
   vim.api.nvim_create_autocmd('CursorMoved', {
@@ -374,12 +328,14 @@ if has_tree then
   end)
 
   -- started on nothing (Alley's editor pane: its keeper opens the files) the
-  -- tree is the window; on files, it opens beside them, the first in front
+  -- tree is the window, and nvim's empty buffer goes, no tab for it; on
+  -- files, it opens beside them, the first in front
   vim.api.nvim_create_autocmd('VimEnter', {
     callback = function()
       if vim.fn.argc() == 0 then
+        local empty = vim.api.nvim_get_current_buf()
         tree.tree.open({ current_window = true })
-        under_tree(vim.api.nvim_get_current_win())
+        pcall(vim.api.nvim_buf_delete, empty, {})
       else
         tree.tree.open()
         vim.cmd('wincmd p')
@@ -402,10 +358,11 @@ else
   })
 end
 
--- tabs: the open files along the top, the one in front lit, ● on one with
--- changes not saved; a click on a tab goes to it, on its × closes it (the
--- last one, the tree alone); ctrl+pageup, ctrl+pagedown go to the one before,
--- after
+-- tabs: the open files along the top (mini.tabline), the one in front lit,
+-- ● on one with changes not saved, a file's folder shown where two share a
+-- name; a click on a tab goes to it; ctrl+pageup, ctrl+pagedown go to the one
+-- before, after; the close key closes the one in front (the last one, the
+-- tree alone)
 do
   local function files()
     return vim.tbl_filter(function(buf)
@@ -413,37 +370,16 @@ do
     end, vim.api.nvim_list_bufs())
   end
 
-  -- a file's name, with its folder where two open files share the name
-  local function label(buf, all)
-    local path = vim.api.nvim_buf_get_name(buf)
-    local name = vim.fn.fnamemodify(path, ':t')
-    for _, other in ipairs(all) do
-      if other ~= buf and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(other), ':t') == name then
-        return vim.fn.fnamemodify(path, ':h:t') .. '/' .. name
-      end
-    end
-    return name
-  end
-
-  function _G.alley_tabs()
-    local all, here, out = files(), vim.api.nvim_get_current_buf(), {}
-    for _, buf in ipairs(all) do
-      local text = label(buf, all):gsub('%%', '%%%%') .. (vim.bo[buf].modified and ' ●' or '')
-      out[#out + 1] = (buf == here and '%#TabLineSel#' or '%#TabLine#')
-        .. '%' .. buf .. '@v:lua.alley_tab_go@ ' .. text .. ' %X'
-        .. '%' .. buf .. '@v:lua.alley_tab_close@× %X'
-    end
-    return table.concat(out) .. '%#TabLineFill#'
-  end
-
-  function _G.alley_tab_go(buf)
-    vim.api.nvim_set_current_buf(buf)
+  local has_tabline, tabline = pcall(require, 'mini.tabline')
+  if has_tabline then
+    tabline.setup({
+      format = function(buf, label)
+        return tabline.default_format(buf, label) .. (vim.bo[buf].modified and '● ' or '')
+      end,
+    })
   end
 
   function _G.alley_tab_close(buf)
-    if vim.bo[buf].buftype == 'terminal' then  -- the terminal: no file, nothing to close
-      return
-    end
     if not vim.tbl_contains(files(), buf) then   -- the tree in front: the file beside it
       local win = editor_windows()[1]
       if not win or not vim.tbl_contains(files(), vim.api.nvim_win_get_buf(win)) then
@@ -481,10 +417,20 @@ do
     end
   end
 
-  vim.o.showtabline = 2
-  vim.o.tabline = '%!v:lua.alley_tabs()'
   for key, go in pairs({ ['<C-PageUp>'] = 'bprevious', ['<C-PageDown>'] = 'bnext' }) do
     vim.keymap.set({ 'n', 'i', 'v' }, key, '<Cmd>' .. go .. '<CR>')
+  end
+  -- the close key closes the file in front, its tab: kitty hands it straight
+  -- here when the editor has the focus (kitty.conf), so ctrl+w is no window
+  -- command; the other panes' close goes through alley --key. nvim's own
+  -- ctrl+w d (diagnostics) goes, or ctrl+w would wait a second for a d
+  pcall(vim.keymap.del, 'n', '<C-W>d')
+  pcall(vim.keymap.del, 'n', '<C-W><C-D>')
+  for _, key in ipairs({ '<C-w>', '<C-S-w>', '<D-w>', '<S-D-d>' }) do
+    vim.keymap.set({ 'n', 'i', 'v' }, key, function()
+      vim.cmd('stopinsert')
+      alley_tab_close(vim.api.nvim_get_current_buf())
+    end)
   end
 end
 
@@ -593,12 +539,10 @@ vim.api.nvim_create_autocmd('LspAttach', {
       return
     end
     vim.o.mousemoveevent = true         -- the terminal reports the mouse moving, and ctrl
+    -- ctrl+click is nvim's own: a tag jump, which goes through the server
+    -- (vim.lsp.tagfunc); gd is set here, as nvim's goes to a local declaration
     local here = { buffer = args.buf }
     vim.keymap.set('n', 'gd', vim.lsp.buf.definition, here)
-    vim.keymap.set('n', '<C-LeftMouse>', function()
-      unshow()
-      return '<LeftMouse><Cmd>lua vim.lsp.buf.definition()<CR>'
-    end, { buffer = args.buf, expr = true })
     vim.keymap.set('n', '<C-MouseMove>', underline_at_mouse, here)
     vim.keymap.set('n', '<MouseMove>', unshow, here)
   end,

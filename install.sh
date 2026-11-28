@@ -85,7 +85,7 @@ else
     mv "$alley/$release" "$alley/nvim"
     echo "nvim: $alley/nvim/bin/nvim"
   else
-    echo "nvim: none for $(uname) $(uname -m); the editor pane uses vim or vi, with no tree"
+    echo "nvim: none for $(uname) $(uname -m); Alley needs one (0.12 or later)"
   fi
 fi
 
@@ -154,6 +154,6 @@ EOF
 fi
 
 echo "optional (docs/usage.md#what-it-uses):"
-for tool in python3 nvim vim git "${ALLEY_AI:-claude}"; do
+for tool in python3 git "${ALLEY_AI:-claude}"; do
   if command -v "$tool" >/dev/null 2>&1; then echo "  $tool: found"; else echo "  $tool: missing"; fi
 done

@@ -128,13 +128,15 @@ class Session(Folder):
         f = write(self.p('repo', 'a.txt'))
         alley.save_session(self.p('repo'), {
             'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': self.p('gone'), 'sid': 'junk'}],
+            'terms': [self.p('repo', 'src'), self.p('gone')],
             'files': [f, self.p('gone.txt')]})
         self.assertEqual(alley.load_session(self.p('repo')), {
             'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': None, 'sid': None}],
+            'terms': [self.p('repo', 'src'), None],
             'files': [f]})
 
     def test_nothing_saved_is_an_empty_session(self):
-        empty = {'ai': [], 'files': []}
+        empty = {'ai': [], 'terms': [], 'files': []}
         self.assertEqual(alley.load_session(self.d), empty)
         write(alley.session_file(self.d), 'not json')
         self.assertEqual(alley.load_session(self.d), empty)
@@ -181,43 +183,25 @@ SERVERS = NVIM and NVIM >= (0, 11, 3)          # language servers: vim.lsp.confi
 
 class Editor(unittest.TestCase):
     def setUp(self):
-        self.env, self.editor = dict(os.environ), alley.editor
+        self.env = dict(os.environ)
 
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self.env)
-        alley.editor = self.editor
-
-    def using(self, cmd, own=False):
-        alley.editor = lambda: (cmd, own)
 
     def headless(self, path, more=(), args=()):
-        """Alley's nvim on path, headless, with args before the files."""
-        self.using([alley.alleys_nvim(), '--headless'])
+        """Alley's nvim on path (and more), headless, as the editor pane runs
+        it (its socket aside), with args before the files."""
         cmd = alley.editor_command([path, *more])
         i = cmd.index('--listen')
         del cmd[i:i + 2]
         files = 1 + len(more)
-        return cmd[:-files] + list(args) + cmd[-files:]
+        return cmd[:-files] + ['--headless'] + list(args) + cmd[-files:]
 
-    def test_alleys_nvim_is_its_own(self):
-        self.using(['nvim'])
+    def test_alleys_nvim_its_own_config_on_its_socket(self):
         self.assertEqual(alley.editor_command(['/a.py', '/b.py'], 12),
-                         ['env', 'NVIM_APPNAME=alley-nvim', 'nvim', '--listen', alley.nvim_sock(),
-                          '-u', alley.EDITOR_INIT, '+12', '/a.py', '/b.py'])
-
-    def test_vim_numbers_the_lines_and_takes_alleys_colours(self):
-        self.using(['vim'])
-        cmd = alley.editor_command(['/a.py'])
-        self.assertEqual(cmd[:3] + cmd[-1:], ['vim', '--cmd', 'set number', '/a.py'])
-        self.assertIn(alley.EDITOR_COLOURS, cmd[4])
-
-    def test_alley_editor_run_as_it_is(self):
-        os.environ['ALLEY_EDITOR'] = '/opt/bin/nvim -u NONE'
-        self.assertEqual(alley.editor_command(['/a.py']),
-                         ['/opt/bin/nvim', '-u', 'NONE', '--listen', alley.nvim_sock(), '/a.py'])
-        os.environ['ALLEY_EDITOR'] = 'vim'
-        self.assertEqual(alley.editor_command(['/a.py']), ['vim', '/a.py'])
+                         ['env', 'NVIM_APPNAME=alley-nvim', alley.alleys_nvim() or 'nvim', '--listen',
+                          alley.nvim_sock(), '-u', alley.EDITOR_INIT, '+12', '/a.py', '/b.py'])
 
     @unittest.skipUnless(NVIM, 'needs nvim')
     def test_the_users_own_nvim_config_stays_out(self):
@@ -251,7 +235,7 @@ for _, r in pairs(res or {}) do
                     .. ((loc.range or loc.targetSelectionRange).start.line + 1))
   end
 end
-io.stdout:write(' ' .. tostring(vim.fn.maparg('<C-LeftMouse>', 'n') ~= ''))
+io.stdout:write(' ' .. tostring(vim.bo.tagfunc == 'v:lua.vim.lsp.tagfunc'))   -- ctrl+click, a tag jump
 """)
             r = subprocess.run(self.headless(b, args=['-c', 'luafile ' + probe, '-c', 'qa!']),
                                capture_output=True, text=True, timeout=90, cwd=d)
@@ -262,12 +246,13 @@ io.stdout:write(' ' .. tostring(vim.fn.maparg('<C-LeftMouse>', 'n') ~= ''))
         with tempfile.TemporaryDirectory() as d:
             files = [write(os.path.join(d, *p), 'x\n') for p in (('main.py',), ('x', '__init__.py'), ('y', '__init__.py'))]
             probe = write(os.path.join(d, 'probe.lua'), """
+if not MiniTabline then io.stdout:write('no mini.tabline') return end
 local function bar() return vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str end
 local out = { bar() }
 vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'changed' })
 out[#out + 1] = bar()
 local bufs = vim.tbl_filter(function(b) return vim.bo[b].buflisted end, vim.api.nvim_list_bufs())
-_G.alley_tab_go(bufs[2])
+vim.fn.MiniTablineSwitchBuffer(bufs[2], 1, 'l', '')
 out[#out + 1] = vim.fn.expand('%:h:t') .. '/' .. vim.fn.expand('%:t')
 _G.alley_tab_close(bufs[3])
 out[#out + 1] = bar()
@@ -275,11 +260,14 @@ io.stdout:write(table.concat(out, '|'))
 """)
             r = subprocess.run(self.headless(files[0], files[1:], ['-c', 'luafile ' + probe, '-c', 'qa!']),
                                capture_output=True, text=True, timeout=60)
+            if r.stdout == 'no mini.tabline':
+                self.skipTest("Alley's nvim plugins not installed (make install)")
+            py = '\U000f0320'                  # mini.icons' Python icon
             self.assertEqual(r.stdout.split('|'), [
-                ' main.py ×  x/__init__.py ×  y/__init__.py × ',     # same names: their folders
-                ' main.py ● ×  x/__init__.py ×  y/__init__.py × ',   # ● changes not saved
-                'x/__init__.py',                                     # a click on a tab
-                ' main.py ● ×  __init__.py × '])                     # its × closes it
+                f' {py} main.py  {py} x/__init__.py  {py} y/__init__.py ',     # same names: their folders
+                f' {py} main.py ●  {py} x/__init__.py  {py} y/__init__.py ',   # ● changes not saved
+                'x/__init__.py',                                               # a click on a tab
+                f' {py} main.py ●  {py} __init__.py '])                        # the close key on one
 
     @unittest.skipUnless(NVIM and shutil.which('git'), 'needs nvim and git')
     def test_nvim_shows_a_files_changes_against_git(self):
@@ -326,10 +314,6 @@ io.stdout:write(table.concat(names, '|'))
         for f in ('install.sh', 'Makefile', 'editor/alley.lua'):
             with open(os.path.join(alley.HERE, f)) as fh:
                 self.assertIn('alley/venv', fh.read(), f)
-
-    def test_vi_as_it_is(self):
-        self.using(['vi'])
-        self.assertEqual(alley.editor_command(['/a.py']), ['vi', '/a.py'])
 
 
 class Prompt(Folder):
@@ -424,16 +408,16 @@ def apply(st, cmds, extent):
 
 class Plan(unittest.TestCase):
     def base(self, ai=1):
-        """editor | AI row, at the sizes kitty gives at first."""
-        wins = [win(1, 'editor', 106, 53), win(2, 'ai', 106, 53)]
+        """(editor over terminal) | AI row, at the sizes kitty gives at first."""
+        wins = [win(1, 'editor', 106, 26), win(3, 'term', 106, 26), win(2, 'ai', 106, 53)]
         ids = [2] + [10 + i for i in range(ai - 1)]
         wins += [win(i, 'ai', 50, 53) for i in ids[1:]]
-        return state(split(True, 0.5, 1, chain(ids)), wins)
+        return state(split(True, 0.5, split(False, 0.5, 1, 3), chain(ids)), wins)
 
-    def grow(self, st, new):
-        """st with an AI pane, window id new, opened where it goes."""
-        beside, h = alley.where(st)
-        st = alley.foresee_split(st, beside, 'ai', h)
+    def grow(self, st, new, k='ai'):
+        """st with a pane of kind k, window id new, opened where it goes."""
+        beside, h = alley.where(st, k)
+        st = alley.foresee_split(st, beside, k, h)
         st['wins'][new] = {**st['wins'].pop(-1), 'id': new}
 
         def name(n):
@@ -448,9 +432,18 @@ class Plan(unittest.TestCase):
         apply(st, alley.plan(st, wide=wide), ext)
         return st['pairs'], ext[0] / CELL[0]
 
-    def test_editor_narrow_the_tree_alone(self):
+    def test_editor_narrow_the_tree_alone_the_terminal_under_it(self):
         root, W = self.check(self.base())
         self.assertAlmostEqual(root['bias'] * W, alley.TREE_COLS, delta=1.5)
+        self.assertAlmostEqual(root['one']['bias'], 1 - alley.FOLLOW_SHARE, delta=0.03)
+
+    def test_terminals_go_under_the_editor(self):
+        st = self.base()
+        self.assertEqual(alley.where(st, 'term'), (3, False))
+        st = self.grow(st, 30, 'term')
+        self.assertEqual(alley.leaves(st['pairs']['one']), [1, 3, 30])
+        alone = state(split(True, 0.5, 1, 2), [win(1, 'editor', 106, 53), win(2, 'ai', 106, 53)])
+        self.assertEqual(alley.where(alone, 'term'), (1, False))  # the first, under the editor
 
     def test_a_file_as_wide_as_a_column_of_ai_panes(self):
         for ai in (1, 3):

@@ -10,9 +10,9 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 | `alley` | the launcher, POSIX sh: finds a python, runs `alley.py` |
 | `alley.py` | everything else: opening, the panes, their layout, the keys, sessions |
 | `kitty.conf` | laid over the user's own; the keys call `alley --key` |
-| `icon/` | Alley's icon, the Neovim logo, as kitty looks for one in its config folder (`kitty.app.png`) |
-| `editor/` | Alley's own nvim, the editor pane: `init.lua` (the finder, the search: mini.pick; git: mini.diff, mini.git); `alley.vim`, its colours (vim's too); `alley.lua`, the tree (nvim-tree), opening files, tabs, language servers (nvim-lspconfig) |
-| `shell/` | the shells' prompt (the terminal under the tree, an AI pane's shell): `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
+| `icon/` | Alley's icon, the Neovim logo, as kitty looks for one in its config folder (`kitty.app.png`; `kitty.app-128.png` for X11) |
+| `editor/` | Alley's own nvim, the editor pane: `init.lua` (the finder, the search: mini.pick; git: mini.diff, mini.git); `alley.vim`, its colours; `alley.lua`, the tree (nvim-tree), opening files, tabs, language servers (nvim-lspconfig) |
+| `shell/` | the terminals' prompt (and an AI pane's shell): `bashrc`, and `zsh/` for zsh's `ZDOTDIR` |
 | `install.sh` | `make install`'s work |
 | `Makefile` | `help`, `install`, `uninstall`, `run`, `test` |
 | `tests/` | `test_logic.py` without kitty; `test_kitty.py` in a real kitty |
@@ -20,11 +20,13 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
 
 ## Rules
 
-- **Only kitty is required.** `alley.py` uses the python standard library
-  alone, and must run on kitty's built-in python (`kitty +launch`) as well as
-  any `python3`: no curses, no third-party modules. Shell scripts are POSIX
-  sh. Anything else (an editor, git, the AI command) is optional, with a
-  fallback when absent.
+- **kitty and Alley's nvim are required**, both set up by `make install`:
+  nvim is the editor and its tree, so there is no other editor to fall back
+  on. `alley.py` uses the python standard library alone, and must run on
+  kitty's built-in python (`kitty +launch`) as well as any `python3`: no
+  curses, no third-party modules. Shell scripts are POSIX sh. Anything else
+  (git, the AI command, a language's server) is optional, with a fallback
+  when absent.
 - **Linux and macOS.** No `/proc`, no GNU-only flags (`readlink -f`, `sed -i`
   without a suffix), no `setsid` command. On macOS, `/usr/bin/python3` and
   `/usr/bin/git` are stubs until Xcode's tools are installed: never call them
@@ -37,7 +39,7 @@ For anyone, person or agent, changing Alley. Read [README.md](README.md) and
   planned by `plan()` on the split tree as it will be. Never resize step by
   step.
 - **The panes stay.** The editor pane is never closed or split; the last AI
-  pane is never closed.
+  pane and the last terminal are never closed.
 - **Plain code.** One function, one job; a new kind of pane is a role and a
   rule in `plan()`, not branches everywhere. Comments say why. Nothing left
   unused.

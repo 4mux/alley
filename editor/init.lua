@@ -1,27 +1,33 @@
 -- Alley's nvim: alley.py (editor_command) starts nvim with this file for its
 -- config (-u) and NVIM_APPNAME=alley-nvim, so the user's own nvim (its
 -- config, a distribution, its plugins, its history) stays out, and the
--- editor is the same wherever Alley runs. ALLEY_EDITOR, when set, is run as
--- it is instead. make install puts its plugins in its own pack folder
--- (mini.nvim, nvim-lspconfig), where nvim loads them by itself.
+-- editor is the same wherever Alley runs. make install puts its plugins in
+-- its own pack folder (mini.nvim, nvim-lspconfig, nvim-tree.lua), where nvim
+-- loads them by itself.
 
+vim.loader.enable()                     -- Lua compiled once and cached: a quicker start
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':h')
 
 vim.o.number = true
 vim.o.laststatus = 3                -- one status line, the window in front's, under all
+-- a long message (a question with a whole path in the narrow pane) shown and
+-- gone, never nvim stopped at "Press ENTER" for it; :messages keeps them all
+vim.o.messagesopt = vim.o.messagesopt:gsub('hit%-enter', 'wait:0')   -- one or the other, never neither
 -- no swap files: Alley's files are saved by hand and changed on disk by the AI
 -- panes too, and another nvim with a file open (another Alley) is no warning
 vim.o.swapfile = false
 vim.cmd('source ' .. vim.fn.fnameescape(here .. '/alley.vim'))   -- the colours
 
--- the finder and the search (ctrl+alt+p, ctrl+alt+f: alley --pick): the files
--- of the workspace's folder by name, or the lines holding a text, floating
+-- the finder and the search (ctrl+alt+p, ctrl+alt+f; from another pane, alley
+-- --pick): the files of the workspace's folder (ALLEY_ROOT, alley.py:
+-- workspace_root) by name, or the lines holding a text, floating
 local ok, pick = pcall(require, 'mini.pick')
 if ok then
   pick.setup()
 end
 
-function _G.alley_pick(what, folder)
+function _G.alley_pick(what)
+  local folder = vim.env.ALLEY_ROOT or vim.fn.getcwd()
   if not ok then
     vim.notify('Alley: no picker in this nvim; make install sets it up', vim.log.levels.WARN)
     return
@@ -65,6 +71,9 @@ function _G.alley_pick(what, folder)
     pick.builtin.files({}, { source = source })
   end
 end
+-- kitty hands them straight here when the editor has the focus (kitty.conf)
+vim.keymap.set({ 'n', 'i', 'v' }, '<C-M-p>', function() alley_pick('find') end)
+vim.keymap.set({ 'n', 'i', 'v' }, '<C-M-f>', function() alley_pick('search') end)
 
 -- git, on keys after space g, which a menu lists when space is pressed
 -- (mini.clue): the file's changes against what git has staged show on the

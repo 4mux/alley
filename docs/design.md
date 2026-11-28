@@ -13,9 +13,9 @@ still works, and a newer kitty may allow a simpler one.
    installer puts it. It follows symlinks to find its own folder.
 2. `alley.py` resolves the target ([workspace.md](workspace.md)): a plain file
    becomes its repository plus the file to open. It writes a kitty session
-   file, sets `ALLEY_DIR` (its folder), `ALLEY_SOCKET`, `ALLEY_TARGET` and
-   `ALLEY_AI`, and replaces itself with kitty, maximized: the user's own
-   `kitty.conf`, then the repo's, named on its command line. kitty takes its
+   file, sets `ALLEY_DIR` (its folder), `ALLEY_SOCKET` and `ALLEY_AI`, and
+   replaces itself with kitty, maximized: the user's own `kitty.conf`, then
+   the repo's, named on its command line. kitty takes its
    icon from its config folder (`kitty.app.png`), so
    `KITTY_CONFIG_DIRECTORY` is Alley's `icon/` for it, and its `env` option
    hands the shells in it the user's own back (or none); a kitty run there is
@@ -30,14 +30,14 @@ still works, and a newer kitty may allow a simpler one.
    Each runs in a loop, so nothing in it ends for good.
 4. The editor pane (`alley --editor`) measures its cell in pixels, forks off
    the session's keeper (`manage`), and becomes Alley's nvim, whose tree
-   opens in it, a terminal under it. The keeper adds AI panes up to
-   `AI_PANES` (one) or the session's, opens its files, and lays every pane
-   out. A session file cannot say beside which window a pane goes
+   opens in it. The keeper adds a terminal under the editor (or the
+   session's terminals), AI panes up to `AI_PANES` (one) or the session's,
+   opens its files, and lays every pane out. A session file cannot say beside which window a pane goes
    (`--next-to` is not read there), so the panes after the first two come
    from the keeper.
 
 The same script serves the session and the keys through commands starting
-`--` (`alley --editor`, `--key`, `--layout`, `--open`, `--pick`), so no file
+`--` (`alley --editor`, `--key`, `--layout`, `--open`, `--pick`, `--follow`), so no file
 or folder name can be taken for one.
 
 ## Panes
@@ -64,6 +64,8 @@ sides. `plan()` works out each split's ratio from the panes in it:
 - the split with the editor pane on its left side: the pane 40 columns
   (`TREE_COLS`), the tree alone; with a file showing, as much again as a
   column of AI panes, so the file and each column get the same
+- a split with only terminals below: those 30% of its height (the editor's
+  column; `FOLLOW_SHARE`)
 - any other: by panes side by side (or one above another), so three AI panes
   get a third each
 
@@ -73,9 +75,10 @@ the whole window, clamped to 10-90%. So the step is worked out from the cell
 size the editor pane measured, and the panes land in one move, within half a
 step of their ratio.
 
-A new AI pane goes where it goes (`where`), not beside the focused one:
+A new pane goes where its kind goes (`where`), not beside the focused one:
 splitting a middle pane would make a split with no window directly inside,
-which no resize can reach. It is a column of its own while there are fewer
+which no resize can reach. A terminal goes under the last terminal, in the
+editor's column. An AI pane is a column of its own while there are fewer
 than `AI_COLUMNS` (three), then goes under the column with the fewest, the
 leftmost first, so the AI panes fill rows; a new column goes only beside a
 column of one pane, as kitty would split the pane beside it, not its
@@ -111,20 +114,24 @@ kitty applies together, so the panes redraw once at their final sizes.
 
 ## Keys
 
-`kitty.conf` maps the close and new-window keys to `alley --key close|new`, run
-in the background. kitty 0.32 cannot make a key depend on the focused pane,
-so `key` reads the focus and applies the rules: never the editor pane, where
-close closes the file in front instead (`alley_tab_close`, typed in through
-`--remote-send`, so that nvim may ask about changes not saved); never the last
-AI pane; from an AI pane, a new one where it goes. After a close,
-focus goes to the nearest pane of the same kind, or the editor pane. The keys
-that move panes are off: moving the leftmost AI pane back would swap it with
-the editor pane, and 0.32 has no way to bar that for one pane only.
+In the editor pane the close keys and the finder's (ctrl+alt+p, ctrl+alt+f)
+go straight to nvim: `kitty.conf` unmaps them there (`map --when-focus-on
+var:role=editor`, no action), and nvim maps them itself, the close keys to
+`alley_tab_close` (`editor/alley.lua`), which closes the file in front and
+may ask about changes not saved. Nothing is started for them, so they act at
+once.
+
+Elsewhere `kitty.conf` maps the close and new-window keys to
+`alley --key close|new`, run in the background; `key` reads the focus and
+applies the rules: never the editor pane; never the last AI pane or terminal;
+a new pane of the focused kind where it goes (an AI pane from an AI pane,
+else a terminal). After a close, focus goes to the nearest pane of the same
+kind, or the editor pane. The keys that move panes are off: moving the
+leftmost AI pane back would swap it with the editor pane.
 
 ## Shells
 
-The terminal under the tree and the shell an AI pane drops to run
-`alley --shell`, which starts
+Terminals and the shell an AI pane drops to run `alley --shell`, which starts
 the user's `$SHELL`. bash gets `--rcfile shell/bashrc`; zsh gets `ZDOTDIR`
 pointed at `shell/zsh`, whose files read the user's own (from
 `ALLEY_ZDOTDIR`), hand `ZDOTDIR` and a `HISTFILE` macOS set from it back, and
@@ -138,8 +145,9 @@ The editor pane runs Alley's own nvim, listening on
 `/tmp/alley-<kitty pid>.nvim`, where Alley hands it files. It is started with
 `-u editor/init.lua` and `NVIM_APPNAME=alley-nvim`, so neither the user's nvim
 config nor the plugins, history and state kept beside it come in, and
-Alley's nvim is the same everywhere. `ALLEY_EDITOR`, when set, is run as it
-is (nvim given only `--listen`), with no tree.
+Alley's nvim is the same everywhere. It is the only editor: without it
+there is no tree, so `open_alley` refuses to start without nvim 0.12 or
+later (`NVIM_MIN`).
 
 Alley's nvim is the `nvim` on `PATH` if 0.12 or later, else the release
 `make install` keeps in `~/.local/share/alley/nvim` (`alleys_nvim`), as its
@@ -167,8 +175,10 @@ is pressed, and runs `editor/alley.lua`.
   (`alley_edit`), for git, the language servers and the tabs. Its icons
   come from mini.icons (in place of
   nvim-web-devicons), what the tree hides as Alley's: dot-files, `.git`,
-  `__pycache__`, `node_modules`, `.venv`, `.mypy_cache`, `.pytest_cache`;
-  and what git ignores; lines join each entry to its folder. Names are
+  `__pycache__`, `node_modules`, `.venv`, `.mypy_cache`, `.pytest_cache`.
+  What git ignores is shown, faint, not hidden: nvim-tree learns a
+  repository's ignores only once it looks inside, so a folder would vanish
+  just after a file is made in it. Lines join each entry to its folder. Names are
   coloured by git (`highlight_git`), git's letter at the right, in
   `editor/alley.vim`'s colours; a repository's own folder, which nvim-tree
   leaves uncoloured, by a decorator of Alley's (`Repository`), from
@@ -181,22 +191,23 @@ is pressed, and runs `editor/alley.lua`.
   stops in the tree, to the top of the repository holding the selection
   (the nearest `.git` above it, no higher than the workspace's folder it is
   in, from `ALLEY_FOLDERS`; a workspace's own name goes nowhere), else its
-  folder; only when the shell has no process under it
-  (`nvim_get_proc_children`) and the folder is not the last one sent. It
-  types ctrl-e, space, ctrl-u (bash rings at ctrl-u on an empty line),
-  ` cd -- '<folder>'` and ctrl-l: the leading space keeps the cd out of the
-  shell's history, ctrl-l clears the screen.
-- **The terminal** under the tree is nvim's own (`jobstart` with `term`),
-  running `alley --shell` where the panes start (`ALLEY_HOME`), 30% of the
-  height (`TERM_SHARE`). It is no window for files and no tab (an unlisted
-  buffer), the close key leaves it be, and a shell that exits gives way to
-  a new one.
+  folder, unless that is the last folder sent. nvim runs `alley --follow`
+  in the background, which types into the first terminal (kitty's
+  `send-text`) only while its foreground process is the shell itself, at
+  its prompt (kitty's `ls`), and says so (exit 1) otherwise, for the next
+  move to try again: ctrl-e, space, ctrl-u (bash rings at ctrl-u on an empty
+  line), ` cd -- '<folder>'` and ctrl-l. The leading space keeps the cd out
+  of the shell's history, ctrl-l clears the screen.
+- **No "Press ENTER"**: nvim moves on from a message longer than the room
+  for it (`messagesopt` with `wait:0`), such as nvim-tree's question with a
+  whole path in it in the narrow pane, and nvim-tree says only what went
+  wrong (`notify` threshold `WARN`); `:messages` keeps them all.
 - **Opening a file** goes through `alley_edit`, whoever opens it: the tree
-  (one click, Enter), the finder and the search, Alley itself (`open_file`,
+  (a click, which leaves the cursor in the tree to go on there; Enter, `o`
+  or a double click, which go to the file), the finder and the search, Alley itself (`open_file`,
   by `--remote-expr`). It opens in a window for files, never the tree's: with
   none, it widens the pane first, waits for nvim to see it wider, and opens
-  one full height beside the tree and its terminal (`botright vnew`), the
-  tree kept at its width.
+  one beside the tree (`botright vnew`), the tree kept at its width.
 - **An image** opens as a file does (`BufReadCmd`), drawn by kitty with
   Unicode placeholders: `kitten icat --unicode-placeholder`, told the
   window's size in cells and pixels (the cell from `measure_cell`, in
@@ -207,10 +218,10 @@ is pressed, and runs `editor/alley.lua`.
   with its tab, comes back with it, and never covers the tree or a floating
   picker. A window of another size draws it again, fitted (`WinResized`);
   closing it lets kitty drop the image.
-- **The tabs** are nvim's own tab line (`showtabline=2`,
-  `tabline=%!v:lua...`) drawing the listed buffers, with click regions
-  (`%N@v:lua.fn@`) that go to a buffer or close it, coloured by the standard
-  `TabLine` groups, which `editor/alley.vim` sets. Closing one shows another
+- **The tabs** are mini.tabline's, the listed buffers, a click going to one,
+  with `●` added to the label of one with changes not saved; its colours
+  link to the standard `TabLine` groups, which `editor/alley.vim` sets.
+  Closing one (`alley_tab_close`, the close key) shows another
   open file in its window first, so the window stays; the last one closed,
   the pane narrows first and its window goes before nvim takes in the new
   size, so nvim draws the tree once, narrow. Opening the first draws the new
@@ -221,8 +232,9 @@ is pressed, and runs `editor/alley.lua`.
   `jedi-language-server` from `PATH` or Alley's environment, is set there
   too, so it serves without nvim-lspconfig, with the project's `.venv`,
   `venv` or `$VIRTUAL_ENV` for jedi to read (`before_init`). On attach of one
-  that goes to definitions, ctrl+click and `gd` call
-  `vim.lsp.buf.definition`; the jump list (ctrl+o) is nvim's own. With
+  that goes to definitions, `gd` calls `vim.lsp.buf.definition`; ctrl+click
+  is nvim's own tag jump, which goes through the server (nvim sets
+  `tagfunc` to `vim.lsp.tagfunc`); the jump list (ctrl+o) is nvim's own. With
   `mousemoveevent` on, the terminal reports the mouse moving and whether
   ctrl is held: on `<C-MouseMove>` the name under the mouse is asked about
   (`textDocument/definition`, async) and underlined (`Underlined`, an
@@ -230,12 +242,12 @@ is pressed, and runs `editor/alley.lua`.
 
 ## The finder, the search
 
-ctrl+alt+p and ctrl+alt+f run `alley --pick find|search` in the background,
-which types into nvim (`--remote-send`) a call of `alley_pick`
-(`editor/init.lua`) in the target's folder, or for a workspace the folder
-holding all it lists (`workspace_root` of `ALLEY_TARGET`, which
-`open_alley` sets for kitty and so for every launch), and focuses the editor
-pane. The workspace's folders are first taken as the disk has them
+ctrl+alt+p and ctrl+alt+f call `alley_pick` (`editor/init.lua`) in the
+target's folder, or for a workspace the folder holding all it lists
+(`workspace_root`, which `run_editor` hands nvim in `ALLEY_ROOT`). In the
+editor nvim maps them itself; from another pane they run
+`alley --pick find|search` in the background, which types the call into nvim
+(`--remote-send`) and focuses the editor pane. The workspace's folders are first taken as the disk has them
 (`true_path`: links followed, and on macOS each name in its own case, from
 `F_GETPATH`), so one folder written two ways does not put the folder holding
 them higher. In a workspace of several folders, with `rg`, they keep to its
@@ -248,7 +260,8 @@ needs; elsewhere, its plain one. What is picked opens through `alley_edit`.
 ## Sessions
 
 The keeper saves the session every `SAVE_EVERY` seconds: from kitty's `ls`
-the AI panes' folders (their foreground program's) and conversation ids, and from nvim, asked through its socket, the files
+the AI panes' and terminals' folders (their foreground program's) and the
+AI panes' conversation ids, and from nvim, asked through its socket, the files
 it has listed, the current one first. A window can close at any moment, so
 there is no save on closing; the file is written whole (to a temporary name,
 then renamed), and nothing is saved while the panes are coming or going, or
@@ -257,7 +270,7 @@ while nvim does not answer. It goes to
 which a bare `alley` opens.
 
 Reopening, `open_alley` starts the first AI pane in its saved folder; the
-keeper adds the other AI panes where they go and
+keeper adds the terminals and the other AI panes where they go and
 opens the files, the first in front. Each AI pane has a conversation id, the
 kitty user var `sid`, run by `alley --ai SID`. For claude that is
 `--session-id SID` the first time and `--resume SID` once claude has a
@@ -271,7 +284,7 @@ conversation.
 - In kitty's stack layout (ctrl+shift+z) nothing is resized.
 - The sizes and counts are constants at the top of `alley.py`: `TREE_COLS`
   (`ALLEY_TREE_WIDTH`, which nvim reads too),
-  `AI_PANES`, `AI_COLUMNS`; the terminal's share, what the tree hides, in
+  `AI_PANES`, `AI_COLUMNS`, `FOLLOW_SHARE`; what the tree hides, in
   `editor/alley.lua`.
 - A workspace of several folders: without `rg`, the finder and the search
   take in all of the folder holding them, not only those.

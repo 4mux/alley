@@ -56,6 +56,11 @@ class InKitty(unittest.TestCase):
                 subprocess.run(['git', 'init', '-q', os.path.join(d, 'repo', name)], check=True)
             with open(os.path.join(d, 'repo', 'changed', 'new.txt'), 'w') as fh:
                 fh.write('not yet added\n')
+            os.makedirs(os.path.join(d, 'repo', 'changed', 'clips'))     # what git ignores
+            with open(os.path.join(d, 'repo', 'changed', '.gitignore'), 'w') as fh:
+                fh.write('clips/\n')
+            with open(os.path.join(d, 'repo', 'changed', 'clips', 'one.mp4'), 'w') as fh:
+                fh.write('x\n')
         with open(os.path.join(d, 'repo', 'src', 'notes.txt'), 'w') as fh:
             fh.write('plain text notes\n')
         with open(os.path.join(d, 'repo', 'a.py'), 'w') as fh:
@@ -103,6 +108,12 @@ class InKitty(unittest.TestCase):
         alley.kc('launch', type='background', args=[os.path.join(REPO, 'alley'), '--key', action])
         time.sleep(1)
 
+    def type_in_editor(self, key):
+        """A key as kitty hands it to the editor's nvim (kitty.conf: in the
+        editor, the close key and the finder's go straight to nvim)."""
+        alley.kc('send-key', match='var:role=editor', keys=[key])
+        time.sleep(1)
+
     def steps(self, act, settle=1.2):
         """How many layouts the window passes through while act happens."""
         def snap():
@@ -141,22 +152,19 @@ class InKitty(unittest.TestCase):
         return y + 1, rows[y].index(text) + 2
 
     # tests, in name order
-    def test_1_starts_with_the_editor_narrow_its_tree_in_it(self):
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+    def test_1_starts_with_the_editor_narrow_a_terminal_under_it(self):
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
         self.assertFalse(self.wide())
-        editor, ai = (alley.find(self.st(), k)[0] for k in ('editor', 'ai'))
+        st = self.st()
+        editor, term, ai = (alley.find(st, k)[0] for k in ('editor', 'term', 'ai'))
         self.assertAlmostEqual(editor['columns'], alley.TREE_COLS, delta=1)
-        self.assertEqual(ai['lines'], editor['lines'])                  # both full height
-        if PLUGINS:                                                     # the terminal under the tree
-            kinds = self.editor_says("luaeval('table.concat(vim.tbl_map(function(w) return vim.bo[vim.api"
-                                     ".nvim_win_get_buf(w)].buftype end, vim.api.nvim_tabpage_list_wins(0)), \" \")')")
-            self.assertEqual(kinds, 'nofile terminal')
-            self.assertEqual(self.editor_says("luaeval('vim.wo[vim.api.nvim_tabpage_list_wins(0)[2]].number')"),
-                             'false')                                   # no line numbers in it
-            self.assertIn('repo $', self.text('editor'))                # Alley's prompt, where the panes start
+        self.assertEqual(alley.leaves(st['pairs']['one']), [editor['id'], term['id']])  # the terminal under it
+        self.assertGreaterEqual(ai['lines'], editor['lines'] + term['lines'])         # the AI pane full height
+        self.assertEqual(self.prompt(), 'repo $')                   # Alley's prompt, where the panes start
         if PLUGINS:
             self.assertIn('a.py', self.text('editor'))
             self.assertIn('src', self.text('editor'))
+            self.assertEqual(self.text('editor').split('\n')[0].strip(), '')   # no tab: no file open
 
     def colours(self, name):
         """The colours kitty draws name's row of the tree in: its icon's, its own."""
@@ -164,6 +172,31 @@ class InKitty(unittest.TestCase):
         row = next(r for r in rows if re.search(r'm\s*' + re.escape(name) + r'(\x1b|\s|$)', r))
         found = re.findall(r'38[:;]2[:;]+(\d+)[:;](\d+)[:;](\d+)[^m]*m([^\x1b]*)', row)
         return ['#%02x%02x%02x' % (int(r), int(g), int(b)) for r, g, b, text in found if text.strip()]
+
+    def tree_groups(self, name):
+        """The highlights on name in the tree, at its first byte."""
+        lines = self.editor_says('join(getbufline(winbufnr(1), 1, "$"), "\n")').split('\n')
+        i = next(i for i, line in enumerate(lines) if line.rstrip().endswith(name))
+        at = len(lines[i][:lines[i].index(name)].encode())
+        return self.editor_says(f"luaeval('vim.json.encode(vim.tbl_map(function(e) return e.opts.hl_group end, "
+                                f"vim.inspect_pos(vim.fn.winbufnr(1), {i}, {at}).extmarks))')")
+
+    @unittest.skipUnless(PLUGINS and shutil.which('git'), "needs Alley's nvim, its plugins and git")
+    def test_1c_a_folder_git_ignores_stays_when_a_file_is_made_in_it(self):
+        try:
+            self.select('changed')
+            alley.nvim_remote('--remote-send', '<CR>')          # open it
+            time.sleep(0.8)
+            self.select('clips')
+            alley.nvim_remote('--remote-send', 'akk<CR>')       # a file made in it, as the tree makes one
+            time.sleep(1.5)
+            self.assertEqual(self.editor_says('mode()'), 'n')  # nvim not stopped at "Press ENTER"
+            self.assertIn('NvimTreeOpenedFolderName', self.tree_groups('clips'))      # still there
+            self.assertTrue(os.path.exists(os.path.join(self.d, 'repo', 'changed', 'clips', 'kk')))
+        finally:
+            self.select('changed')
+            alley.nvim_remote('--remote-send', '<CR>')          # closed again
+            self.select('a.py')             # the terminal back to the repository's top
 
     @unittest.skipUnless(PLUGINS and shutil.which('git'), "needs Alley's nvim, its plugins and git")
     def test_1b_the_tree_colours_a_repository_by_its_changes(self):
@@ -179,22 +212,25 @@ class InKitty(unittest.TestCase):
         self.assertEqual(self.focused(), 'editor')
 
     @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
-    def test_3_a_click_in_the_tree_opens_a_file(self):
+    def test_3_a_click_in_the_tree_opens_a_file_and_stays_in_the_tree(self):
         y, x = self.row_of('a.py')
         alley.kc('send-text', match='var:role=editor', data=f'text:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m')
         time.sleep(1.2)
-        self.assertEqual(self.editor_says("expand('%:t')"), 'a.py')
         self.assertIn('def plan', self.text('editor'))
+        self.assertEqual(self.editor_says('&filetype'), 'NvimTree')    # the cursor still in the tree
+        alley.nvim_remote('--remote-send', '<CR>')                       # Enter: to the file
+        time.sleep(0.5)
+        self.assertEqual(self.editor_says("expand('%:t')"), 'a.py')
 
     @unittest.skipUnless(PLUGINS, "needs Alley's nvim (make install)")
     def test_4_an_image_opens_beside_the_tree_as_a_file_does(self):
         alley.open_file(os.path.join(self.d, 'repo', 'red.png'))
         time.sleep(1.2)
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
         self.assertTrue(self.wide())
         self.assertEqual(self.editor_says("expand('%:t')"), 'red.png')
         rows = self.text('editor').split('\n')
-        self.assertIn('red.png ×', rows[0])                 # a tab, as a file has
+        self.assertIn('red.png', rows[0])                 # a tab, as a file has
         cells = [r.split('│', 1)[1] for r in rows if '│' in r]
         self.assertTrue(any(chr(0x10EEEE) in c for c in cells))   # kitty's image cells, beside the tree
         self.assertFalse(any(chr(0x10EEEE) in r.split('│', 1)[0] for r in rows if '│' in r))
@@ -202,19 +238,21 @@ class InKitty(unittest.TestCase):
     def test_5_closing_the_last_file_leaves_the_tree_narrow(self):
         self.focus('editor')
         for _ in range(4):                  # notes.txt, a.py, red.png: each tab, then nothing more
-            self.press('close')
+            self.type_in_editor('ctrl+w')
         self.assertFalse(self.wide())
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
         if PLUGINS:
             self.assertIn('a.py', self.text('editor'))      # the tree, alone
 
-    def test_6_keys_keep_the_two_panes(self):
+    def test_6_keys_keep_the_three_panes(self):
         self.focus('editor')
         self.press('new')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
         self.focus('ai')
         self.press('close')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+        self.focus('term')
+        self.press('close')
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
 
     def test_7_new_and_close_ai_panes_share_the_row(self):
         self.focus('ai')
@@ -231,10 +269,10 @@ class InKitty(unittest.TestCase):
         self.focus('ai', 1)
         for _ in range(4):
             self.press('close')
-        self.assertEqual(self.kinds(), ['ai', 'editor'])
+        self.assertEqual(self.kinds(), ['ai', 'editor', 'term'])
 
     def prompt(self):
-        rows = [r.strip() for r in self.text('editor').split('\n')]
+        rows = [r.strip() for r in self.text('term').split('\n')]
         return [r for r in rows if r.endswith('$')][-1]
 
     def select(self, name):
@@ -252,8 +290,7 @@ class InKitty(unittest.TestCase):
         self.assertEqual(self.prompt(), 'lib $')
         self.select('a.py')                 # the outer one's
         self.assertEqual(self.prompt(), 'repo $')
-        term = self.editor_says("luaeval('vim.bo[vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_list_wins(0)[2])].channel')")
-        alley.nvim_remote('--remote-expr', f'chansend({term}, "sleep 2\r")')
+        alley.kc('send-text', match='var:role=term', data='text:sleep 2\r')
         time.sleep(0.3)
         self.select('lib')                  # the shell busy: nothing typed into it
         time.sleep(2)
@@ -273,7 +310,9 @@ class InKitty(unittest.TestCase):
 
     @unittest.skipUnless(PLUGINS, "needs Alley's nvim and its plugins (make install)")
     def test_9b_search_opens_the_file_at_the_line(self):
-        self.pick('search')
+        self.focus('editor')
+        alley.kc('send-text', match='var:role=editor', data='text:\x1b')   # insert mode or not
+        self.type_in_editor('ctrl+alt+f')       # in the editor: nvim's own key
         alley.kc('send-text', match='var:role=editor', data='text:return 1')
         time.sleep(1)
         alley.kc('send-text', match='var:role=editor', data='text:\r')
@@ -307,8 +346,8 @@ class InKitty(unittest.TestCase):
         time.sleep(2)
         self.assertEqual(self.editor_says("expand('%:t') . ':' . line('.')"), 'a.py:1')
         tabs = self.text('editor').split('\n')[0]          # the editor's tabs, along its top
-        self.assertIn('b.py ×', tabs)
-        self.assertIn('a.py ×', tabs)
+        self.assertIn('b.py', tabs)
+        self.assertIn('a.py', tabs)
 
     def test_9g_close_key_in_the_editor_closes_the_file_in_front(self):
         alley.open_file(os.path.join(self.d, 'repo', 'a.py'))
@@ -316,12 +355,12 @@ class InKitty(unittest.TestCase):
         alley.open_file(os.path.join(self.d, 'repo', 'b.py'))
         time.sleep(1)
         self.focus('editor')
-        self.press('close')                 # two or more open: the one in front goes
+        self.type_in_editor('ctrl+shift+w')     # two or more open: the one in front goes
         tabs = self.text('editor').split('\n')[0]
         self.assertNotIn('b.py', tabs)
         self.assertIn('a.py', tabs)
         for _ in range(4):                  # down to none: the tree alone, narrow
-            self.press('close')
+            self.type_in_editor('ctrl+w')
         self.assertFalse(self.wide())
 
     def test_9y_a_layout_that_lands_off_is_left_there_not_chased(self):
@@ -374,13 +413,13 @@ class Reopened(unittest.TestCase):
         cls.env = dict(os.environ, XDG_STATE_HOME=os.path.join(d, 'state'), ALLEY_AI='sh', ALLEY_DEBUG='1')
         os.environ['XDG_STATE_HOME'] = cls.env['XDG_STATE_HOME']
         cls.saved = {'ai': [{'cwd': cls.repo, 'sid': cls.SIDS[0]}, {'cwd': cls.src, 'sid': cls.SIDS[1]}],
-                     'files': [cls.notes]}
+                     'terms': [cls.repo, cls.src], 'files': [cls.notes]}
         alley.save_session(cls.repo, cls.saved)
         cls.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), cls.repo], env=cls.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.environ['KITTY_LISTEN_ON'] = f'unix:/tmp/alley-{cls.kitty.pid}'
         end = time.time() + 20
-        while time.time() < end and len((alley.tab_state() or {}).get('wins', {})) < 3:
+        while time.time() < end and len((alley.tab_state() or {}).get('wins', {})) < 5:
             time.sleep(0.2)
         time.sleep(3)
 
@@ -393,10 +432,11 @@ class Reopened(unittest.TestCase):
     def test_1_panes_folders_and_conversations_back(self):
         st = alley.tab_state()
         self.assertEqual(sorted(alley.kind(w) for w in st['wins'].values()),
-                         ['ai', 'ai', 'editor'])
+                         ['ai', 'ai', 'editor', 'term', 'term'])
         ai = alley.find(st, 'ai')
         self.assertEqual([w['user_vars'].get('sid') for w in ai], self.SIDS)
         self.assertEqual([alley.pane_cwd(w) for w in ai], [self.repo, self.src])
+        self.assertEqual(alley.pane_cwd(alley.find(st, 'term')[1]), self.src)
 
     def test_2_the_editors_file_back_the_pane_wide(self):
         st = alley.tab_state()
@@ -406,7 +446,8 @@ class Reopened(unittest.TestCase):
     def test_3_saved_again_as_it_runs(self):
         time.sleep(alley.SAVE_EVERY + 2)
         again = alley.load_session(self.repo)
-        self.assertEqual((again['ai'], again['files']), (self.saved['ai'], self.saved['files']))
+        self.assertEqual((again['ai'], again['terms'], again['files']),
+                         (self.saved['ai'], self.saved['terms'], self.saved['files']))
 
 
 if __name__ == '__main__':

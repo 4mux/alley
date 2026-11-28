@@ -69,4 +69,5 @@ Beyond JSON, two things VS Code allows:
 ## What the tree hides
 
 `.git`, `__pycache__`, `node_modules`, `.venv`, `.mypy_cache`,
-`.pytest_cache`, dot-files (`H` in the tree shows those) and what git ignores.
+`.pytest_cache` and dot-files (`H` in the tree shows those). What git ignores
+is shown, faint.
