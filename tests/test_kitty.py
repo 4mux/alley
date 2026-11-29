@@ -385,6 +385,20 @@ class InKitty(unittest.TestCase):
         finally:
             alley.kc('set-user-vars', match=f"id:{editor['id']}", var=[f'cell={cell}'])
 
+    def test_9x_a_pane_resized_by_hand_stays_so(self):
+        # kitty's resize, as dragging a border or its resizing mode does: the
+        # keeper leaves it; ctrl+shift+0 (alley --layout) puts it back
+        ai = alley.find(self.st(), 'ai')[0]
+        alley.kc('resize-window', match=f"id:{ai['id']}", increment=-12, axis='horizontal')
+        time.sleep(0.5)
+        moved = alley.find(self.st(), 'ai')[0]['columns']
+        self.assertLess(moved, ai['columns'] - 6)
+        time.sleep(1.5)                             # the keeper has looked
+        self.assertEqual(alley.find(self.st(), 'ai')[0]['columns'], moved)
+        alley.kc('launch', type='background', args=[os.path.join(REPO, 'alley'), '--layout'])
+        time.sleep(1.5)
+        self.assertAlmostEqual(alley.find(self.st(), 'ai')[0]['columns'], ai['columns'], delta=1)
+
     def test_9z_a_resized_window_is_laid_out_again(self):
         for cols in (150, 230):                     # narrower, then wider
             alley.kc('resize-os-window', match='var:role=editor', action='resize', unit='cells',
@@ -395,9 +409,9 @@ class InKitty(unittest.TestCase):
 
 @unittest.skipUnless(KITTY and DISPLAY, 'needs kitty 0.42 or later and a display')
 class Reopened(unittest.TestCase):
-    """Alley opened on a saved session: its panes, their folders and
-    conversations, and the editor's file as they were; and saved again as it
-    runs."""
+    """Alley opened on a saved session: its panes, their folders,
+    conversations and names, and the editor's file as they were; and saved
+    again as it runs."""
     SIDS = [str(uuid.uuid4()), str(uuid.uuid4())]
 
     @classmethod
@@ -412,7 +426,8 @@ class Reopened(unittest.TestCase):
             fh.write('plain text notes\n')
         cls.env = dict(os.environ, XDG_STATE_HOME=os.path.join(d, 'state'), ALLEY_AI='sh', ALLEY_DEBUG='1')
         os.environ['XDG_STATE_HOME'] = cls.env['XDG_STATE_HOME']
-        cls.saved = {'ai': [{'cwd': cls.repo, 'sid': cls.SIDS[0]}, {'cwd': cls.src, 'sid': cls.SIDS[1]}],
+        cls.saved = {'ai': [{'cwd': cls.repo, 'sid': cls.SIDS[0], 'name': None, 'column': 1},
+                            {'cwd': cls.src, 'sid': cls.SIDS[1], 'name': 'Tools', 'column': 2}],
                      'terms': [cls.repo, cls.src], 'files': [cls.notes]}
         alley.save_session(cls.repo, cls.saved)
         cls.kitty = subprocess.Popen([os.path.join(REPO, 'alley'), cls.repo], env=cls.env,
@@ -435,6 +450,7 @@ class Reopened(unittest.TestCase):
                          ['ai', 'ai', 'editor', 'term', 'term'])
         ai = alley.find(st, 'ai')
         self.assertEqual([w['user_vars'].get('sid') for w in ai], self.SIDS)
+        self.assertEqual(ai[1]['title'], 'Tools')       # named: titled, whatever its program sets
         self.assertEqual([alley.pane_cwd(w) for w in ai], [self.repo, self.src])
         self.assertEqual(alley.pane_cwd(alley.find(st, 'term')[1]), self.src)
 
@@ -442,6 +458,14 @@ class Reopened(unittest.TestCase):
         st = alley.tab_state()
         self.assertGreater(alley.find(st, 'editor')[0]['columns'], alley.TREE_COLS + 1)
         self.assertIn('plain text notes', alley.kc('get-text', match='var:role=editor').get('data', ''))
+
+    def test_2b_opened_again_it_is_the_same_window(self):
+        before = len(alley.tab_state()['wins'])
+        again = subprocess.run([os.path.join(REPO, 'alley'), self.repo], env=self.env, timeout=20,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual(again.returncode, 0)       # back at once: no second kitty
+        time.sleep(1)
+        self.assertEqual(len(alley.tab_state()['wins']), before)
 
     def test_3_saved_again_as_it_runs(self):
         time.sleep(alley.SAVE_EVERY + 2)

@@ -90,15 +90,17 @@ last window for files closes (`alley --layout narrow`). Otherwise
 `alley --layout` asks it (`alley_wide`, `editor/alley.lua`); a close or a new
 pane keeps the pane as wide as it is (`is_wide`).
 
-The keeper watches the panes' sizes. When they change (another window size,
-another monitor, the font's size, a pane opened or closed) and then stay 0.3 s
+The keeper watches the panes' sizes. When they change and then stay 0.3 s
 (in the midst of a change kitty's state can look like another layout), it lays
-them out again, once: the change its own layout makes is not answered. The
-plan works from sizes kitty gives in whole cells, so where the window is not
-a whole number of cells (macOS, maximized) a layout can land a step off its
-plan, and answering it would call for another, and another. A layout of
-panes already in place moves nothing, so Alley's own changes call for
-nothing more.
+them out again, once, if the window itself changed (`window`, `same_window`:
+its panes, or its size in cells, as another window size, another monitor or
+the font's size makes it), not if only a split moved. A border dragged by
+hand, or moved in kitty's resizing mode, so stays where it was put, and the
+change its own layout makes is not answered: the plan works from sizes kitty
+gives in whole cells, so where the window is not a whole number of cells
+(macOS, maximized) a layout can land a step off its plan, and answering it
+would call for another, and another. A layout of panes already in place
+moves nothing, so Alley's own changes call for nothing more.
 
 ## One move per change
 
@@ -261,7 +263,8 @@ needs; elsewhere, its plain one. What is picked opens through `alley_edit`.
 
 The keeper saves the session every `SAVE_EVERY` seconds: from kitty's `ls`
 the AI panes' and terminals' folders (their foreground program's) and the
-AI panes' conversation ids, and from nvim, asked through its socket, the files
+AI panes' conversation ids, names and columns (`ai_columns`, left to right),
+and from nvim, asked through its socket, the files
 it has listed, the current one first. A window can close at any moment, so
 there is no save on closing; the file is written whole (to a temporary name,
 then renamed), and nothing is saved while the panes are coming or going, or
@@ -271,7 +274,15 @@ which a bare `alley` opens.
 
 Reopening, `open_alley` starts the first AI pane in its saved folder; the
 keeper adds the terminals and the other AI panes where they go and
-opens the files, the first in front. Each AI pane has a conversation id, the
+opens the files, the first in front. With no AI pane saved, both take a
+workspace's `ai` list instead (`opening`, `workspace_ai`). Panes with a
+column open in an order that lets `where` place them (`arranged`): each
+column's first before any column's second, as a new column can go only
+beside a column of one pane; then `where` puts each in its column, under
+its last pane, or beside the last column for a new one. A pane's name is
+the kitty user var `name` and its title (`launch --title`, or
+`window_title` through remote control), which kitty keeps over the one its
+program sets. Each AI pane has a conversation id, the
 kitty user var `sid`, run by `alley --ai SID`. For claude that is
 `--session-id SID` the first time and `--resume SID` once claude has a
 transcript of it (`~/.claude/projects/*/SID.jsonl`, or under

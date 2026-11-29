@@ -207,30 +207,39 @@ def ai_command(cmd, sid):
     return f"{cmd} {'--resume' if known else '--session-id'} {sid}"
 
 
-def new_pane(k, place, cwd, sid=None):
+def new_pane(k, place, cwd, sid=None, name=None):
     """kitty's launch of a pane of kind k, ai or term, in folder cwd, at
-    place (where). An AI pane gets its conversation, sid or a new one."""
+    place (where). An AI pane gets its conversation, sid or a new one, and
+    its name, if it has one, for its title (kitty's: the program's own
+    title does not replace it)."""
     if k == 'ai':
         sid = sid or str(uuid.uuid4())
         var, args = ['role=ai', f'sid={sid}'], ['sh', '-c', ai_loop(sid)]
     else:
         var, args = ['role=term'], ['sh', '-c', TERM_LOOP]
     beside, h = place
-    return {'type': 'window', 'next_to': f'id:{beside}', 'location': 'vsplit' if h else 'hsplit',
-            'cwd': cwd, 'var': var, 'args': args}
+    launch = {'type': 'window', 'next_to': f'id:{beside}', 'location': 'vsplit' if h else 'hsplit',
+              'cwd': cwd, 'var': var, 'args': args}
+    if name:
+        launch.update(var=var + [f'name={name}'], window_title=name)
+    return launch
 
 
-def where(st, k):
+def where(st, k, column=None):
     """(window, side by side) where a new pane of kind k goes: a terminal
     under the last terminal, in the column under the editor (the first,
-    under the editor itself); an AI pane a column of its own while there are
-    fewer than AI_COLUMNS, then under the column with the fewest, the
-    leftmost first, so the AI panes fill rows. A new column goes only beside
-    a column of one pane: beside a pane under another, it would split that
-    pane, not the column."""
+    under the editor itself); an AI pane in its column if it has one (from
+    1, the left; one more than there are: a new one), else a column of its
+    own while there are fewer than AI_COLUMNS, then under the column with the
+    fewest, the leftmost first, so the AI panes fill rows. A new column goes
+    only beside a column of one pane: beside a pane under another, it would
+    split that pane, not the column (arranged opens each column's first pane
+    before any second)."""
     if k == 'term':
         return [w for w in leaves(st['pairs']) if kind(st['wins'][w]) in ('editor', 'term')][-1], False
     cols = ai_columns(ai_area(st))
+    if column:
+        return (cols[column - 1][-1], False) if column <= len(cols) else (cols[-1][0], True)
     if len(cols) < AI_COLUMNS and len(cols[-1]) == 1:
         return cols[-1][0], True
     return min(cols, key=len)[-1], False
@@ -272,18 +281,29 @@ def build(root, saved):
     from here, each where it goes (where: a session file cannot say beside
     which window): AI panes up to AI_PANES or as many as were saved, and the
     terminals under the editor, one or as many as were saved, each in the
-    folder and conversation it had."""
+    folder, conversation, name and column it had."""
     st = tab_state()
     if not st or not find(st, 'ai'):
         return False
-    want = {'ai': saved['ai'] + [{}] * (AI_PANES - len(saved['ai'])),
-            'term': [{'cwd': d} for d in saved['terms']] or [{}]}
+    want = {'ai': still_to_open(saved['ai'] + [{}] * (AI_PANES - len(saved['ai'])), find(st, 'ai')),
+            'term': ([{'cwd': d} for d in saved['terms']] or [{}])[len(find(st, 'term')):]}
     for k in ('ai', 'term'):
-        for p in want[k][len(find(st, k)):]:
-            kc('launch', **new_pane(k, where(st, k), p.get('cwd') or root, p.get('sid')))
+        for p in want[k]:
+            kc('launch', **new_pane(k, where(st, k, p.get('column')), p.get('cwd') or root,
+                                    p.get('sid'), p.get('name')))
             st = tab_state()
     kc('focus-window', match='var:role=editor')
     return True
+
+
+def still_to_open(panes, opened):
+    """The AI panes of the session still to open, beside those opened (the
+    first, open_alley's): by conversation, so that none opens twice and none
+    is left out, even should the session have changed between open_alley's
+    look and the keeper's; by count for those without one."""
+    have = {w.get('user_vars', {}).get('sid') for w in opened}
+    rest = [p for p in panes if p.get('sid') not in have]
+    return rest if len(rest) < len(panes) else rest[len(opened):]
 
 
 def layout(wide=None):
@@ -497,18 +517,20 @@ def foresee_close(st, gone):
 
 
 def window(st):
-    """What only a change of the window itself moves: its panes, the editor
-    pane's height (the window's), and its width in cells."""
+    """What only a change of the window itself moves, not one of a split
+    (a layout, or a border dragged by hand): its panes, and its width and
+    height in cells."""
     if not st or not st['pairs']:
         return None
-    return (sorted(st['wins']), find(st, 'editor')[0]['lines'] if find(st, 'editor') else 0,
-            _extent(st, st['pairs'], True) / st['cell'][0])
+    return (sorted(st['wins']), _extent(st, st['pairs'], True) / st['cell'][0],
+            _extent(st, st['pairs'], False) / st['cell'][1])
 
 
 def same_window(a, b):
-    """a and b (window) the same window: the same panes and height, the width
+    """a and b (window) the same window: the same panes, the width and height
     to a cell a pane (each pane's own rounding to whole cells)."""
-    return bool(a and b) and a[:2] == b[:2] and abs(a[2] - b[2]) <= len(a[0])
+    return (bool(a and b) and a[0] == b[0]
+            and abs(a[1] - b[1]) <= len(a[0]) and abs(a[2] - b[2]) <= len(a[0]))
 
 
 def is_wide(st):
@@ -670,20 +692,21 @@ def manage(target, first, editor_pid):
     """The session's keeper, beside the editor: it adds the panes the session
     had (build), lays them out, opens its files (first, a file asked for, in
     front), then while the editor lives lays the panes out again once they
-    have settled after a change (another window size, a pane opened or
-    closed), and saves the session every SAVE_EVERY seconds. Its own layout
-    is no change to answer: once that has settled the panes stay as they
-    landed, though the plan, from sizes kitty gives in cells, may land a
-    pixel or a step off it; else each layout would call for the next. A
-    change of the window meanwhile is still answered (same_window)."""
-    saved = load_session(target)
+    have settled after a change of the window (another size, a pane opened
+    or closed), and saves the session every SAVE_EVERY seconds. A split
+    moved is no change to answer: one moved by hand stays where it was put,
+    and one of its own layout stays as it landed, though the plan, from sizes
+    kitty gives in cells, may land a pixel or a step off it; else each layout
+    would call for the next (same_window)."""
+    saved = opening(target)
     files = list(dict.fromkeys(([first] if first else []) + saved['files']))
     end = time.time() + 15
     while time.time() < end and not (os.path.exists(nvim_sock()) and build(load(target)[2], saved)):
         time.sleep(0.2)
     for f in reversed(files):               # the first opened last: in front
         open_file(f)
-    laid = window(tab_state()) if layout() else None   # as its own layout found it
+    layout()
+    known = window(tab_state())             # the window, whatever its splits
     seen, changed_at, saved_at = None, None, time.time()
     while os.getppid() == editor_pid:       # the editor gone, its keeper goes
         time.sleep(0.3)
@@ -696,10 +719,10 @@ def manage(target, first, editor_pid):
             # settled: kitty's state in the midst of a change can look like
             # another layout
             changed_at = None
-            if laid and same_window(laid, window(st)):
-                laid = None                 # its own layout, landed: let be
-            else:
-                laid = window(st) if layout() else None
+            now_window = window(st)
+            if not same_window(known, now_window):
+                layout()
+            known = now_window
         if now - saved_at > SAVE_EVERY:
             save_state(target)
             saved_at = now
@@ -732,10 +755,28 @@ def save_session(target, session):
     write_whole(session_file(target), json.dumps(dict(session, target=target), indent=1))
 
 
+def conversation(s):
+    """s if it is a conversation's id (a UUID, as claude's are), else None."""
+    try:
+        return str(uuid.UUID(s))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def column(n):
+    """n as an AI pane's column (from 1); None if it is none."""
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+
+def pane_name(s):
+    """s as an AI pane's name, on one line; None if it is none."""
+    return ' '.join(s.split()) or None if isinstance(s, str) else None
+
+
 def load_session(target):
     """target's session as saved, with only what still exists, and nothing
-    else trusted: {'ai': [{'cwd', 'sid'}], 'terms': [cwd], 'files': [path]},
-    all empty if none was saved."""
+    else trusted: {'ai': [{'cwd', 'sid', 'name', 'column'}], 'terms': [cwd],
+    'files': [path]}, all empty if none was saved."""
     try:
         with open(session_file(target)) as fh:
             raw = json.load(fh)
@@ -747,15 +788,68 @@ def load_session(target):
     def folder(d):
         return d if isinstance(d, str) and os.path.isdir(d) else None
 
-    def sid(s):
-        try:
-            return str(uuid.UUID(s))
-        except (TypeError, ValueError, AttributeError):
-            return None
-    return {'ai': [{'cwd': folder(p.get('cwd')), 'sid': sid(p.get('sid'))}
+    return {'ai': [{'cwd': folder(p.get('cwd')), 'sid': conversation(p.get('sid')),
+                    'name': pane_name(p.get('name')), 'column': column(p.get('column'))}
                    for p in raw.get('ai') or [] if isinstance(p, dict)],
             'terms': [folder(d) for d in raw.get('terms') or []],
             'files': [f for f in raw.get('files') or [] if isinstance(f, str) and os.path.isfile(f)]}
+
+
+def opening(target):
+    """The session target opens with: as saved, or the first time (no AI
+    pane saved) a workspace's own AI panes (workspace_ai); its AI panes
+    arranged."""
+    saved = load_session(target)
+    return dict(saved, ai=arranged(saved['ai'] or workspace_ai(target)))
+
+
+def arranged(panes):
+    """AI panes in the order they open: those with a column first, the
+    columns numbered 1, 2, ... in their order, each column's first pane
+    before any column's second (where: a new column goes only beside a
+    column of one pane), each column's top to bottom; then those without."""
+    rank = {c: i for i, c in enumerate(sorted({p['column'] for p in panes if p.get('column')}), 1)}
+    panes = [dict(p, column=rank.get(p.get('column'))) for p in panes]
+    heads = {}
+    for i, p in enumerate(panes):
+        if p['column']:
+            heads.setdefault(p['column'], i)
+
+    def order(ip):
+        i, p = ip
+        return (2, 0, i) if not p['column'] else (heads[p['column']] != i, p['column'], i)
+    return [p for _, p in sorted(enumerate(panes), key=order)]
+
+
+def pid_file(target):
+    """Where the pid of the kitty showing target is kept, beside its session."""
+    return session_file(target)[:-len('.json')] + '.pid'
+
+
+def already_open(target):
+    """Whether an Alley shows target already (its kitty, by the pid kept in
+    pid_file, answering, its editor pane on target): its window is focused,
+    as a second one would resume the same conversations twice and save over
+    the same session."""
+    try:
+        with open(pid_file(target)) as fh:
+            pid = int(fh.read())
+    except (OSError, ValueError):
+        return False
+    mine = os.environ.get('KITTY_LISTEN_ON')
+    os.environ['KITTY_LISTEN_ON'] = f'unix:/tmp/alley-{pid}'
+    try:
+        st = tab_state()
+        editor = ' '.join(find(st, 'editor')[0].get('cmdline') or []) if st and find(st, 'editor') else ''
+        if f'--editor {shlex.quote(target)}' not in editor:
+            return False
+        kc('focus-window', match='var:role=editor')
+        return True
+    finally:
+        if mine is None:
+            os.environ.pop('KITTY_LISTEN_ON')
+        else:
+            os.environ['KITTY_LISTEN_ON'] = mine
 
 
 def remember(target):
@@ -804,8 +898,11 @@ def save_state(target):
     files = editor_files()
     if files is None:
         return
+    cols = ai_columns(ai_area(st))
     save_session(target, {
-        'ai': [{'cwd': pane_cwd(w), 'sid': w.get('user_vars', {}).get('sid')} for w in find(st, 'ai')],
+        'ai': [{'cwd': pane_cwd(w), 'sid': w.get('user_vars', {}).get('sid'),
+                'name': w.get('user_vars', {}).get('name'), 'column': i}
+               for i, col in enumerate(cols, 1) for w in (st['wins'][x] for x in col if x in st['wins'])],
         'terms': [pane_cwd(w) for w in find(st, 'term')],
         'files': files})
 
@@ -843,6 +940,26 @@ def load(target):
         folders.append((f.get('name') or os.path.basename(path), path))
     title = os.path.splitext(os.path.basename(target))[0]
     return title, folders, folders[0][1] if folders else base
+
+
+def workspace_ai(target):
+    """A workspace file's "ai" list: the AI panes it opens the first time,
+    in its first folder, each named ("name"), in a claude conversation to
+    resume ("resume", its id) or a new one, and in a column ("column", from
+    1) if it says. An entry not an object is skipped; a bad id, or one
+    already taken, gets a new conversation."""
+    data = workspace(target) if os.path.isfile(target) else None
+    entries = data.get('ai') if data else None
+    home, panes, taken = load(target)[2], [], set()
+    for a in entries if isinstance(entries, list) else []:
+        if not isinstance(a, dict):
+            continue
+        sid = conversation(a.get('resume'))
+        sid = None if sid in taken else sid
+        taken.add(sid)
+        panes.append({'cwd': home, 'sid': sid, 'name': pane_name(a.get('name')),
+                      'column': column(a.get('column'))})
+    return panes
 
 
 def workspace_root(target):
@@ -993,6 +1110,8 @@ def open_alley(target):
     if os.path.isfile(target) and workspace(target) is None:
         first, target = target, repo_top(os.path.dirname(target))
     _, _, home = load(target)
+    if already_open(target):
+        return
     kitty = os.path.expanduser(kitty_exe())
     if not shutil.which(kitty):
         sys.exit('alley: kitty not found')
@@ -1019,19 +1138,21 @@ def open_alley(target):
     os.environ['ALLEY_TREE_WIDTH'] = str(TREE_COLS)   # the editor's tree, as wide
     # exec keeps our pid, so kitty's will be this one: its socket's name
     os.environ['ALLEY_SOCKET'] = f'unix:/tmp/alley-{os.getpid()}'
-    # the first AI pane as saved; the editor's keeper adds the rest (manage,
-    # build)
-    saved = load_session(target)
+    write_whole(pid_file(target), str(os.getpid()))   # already_open
+    # the first AI pane as saved (or as the workspace has it); the editor's
+    # keeper adds the rest (manage, build)
+    saved = opening(target)
     remember(target)
     a = (saved['ai'] or [{}])[0]
     sid = a.get('sid') or str(uuid.uuid4())
     q = shlex.quote
+    named = f'--var {q("name=" + a["name"])} --title {q(a["name"])} ' if a.get('name') else ''
     edit = ' '.join(q(x) for x in me('--editor', target, *([first] if first else [])))
     session = os.path.join(tempfile.gettempdir(), f'alley-{os.getpid()}.session')
     with open(session, 'w') as fh:
         fh.write(f'layout splits\ncd {home}\n'
                  f'launch --var role=editor --title Alley sh -c {q(f"while :; do {edit}; sleep 1; done")}\n'
-                 f'launch --var role=ai --var sid={sid} --cwd {q(a.get("cwd") or home)} '
+                 f'launch --var role=ai --var sid={sid} {named}--cwd {q(a.get("cwd") or home)} '
                  f'--location=vsplit sh -c {q(ai_loop(sid))}\n')
     if os.fork() == 0:                      # tidy the session file away later
         os.setsid()

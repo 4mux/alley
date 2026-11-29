@@ -55,14 +55,48 @@ repo.
 Each folder, file or workspace reopens as it was left, however the window
 closed (it is saved every 5 seconds, so the last few may be missed):
 
-- the AI panes, as many, each in its folder and, with claude, carrying on
-  its own conversation;
+- the AI panes, as many, in the columns they were in, each in its folder,
+  with its name if it has one
+  (a workspace's `ai`: [workspace.md](workspace.md#a-workspace-file)) and,
+  with claude, carrying on its own conversation (below);
+- the terminals, each in its folder;
 - the editor with the files it had open, the one in front first.
 
 What no longer exists is left out. The sessions are kept in
 `~/.local/state/alley` (`$XDG_STATE_HOME/alley`); deleting a file there starts
 that target afresh. `alley FILE` reopens the file's repository with FILE in
 front.
+
+### The AI panes' conversations
+
+With claude (`ALLEY_AI`'s default; also a command starting with `claude`,
+or a path to it, with options of its own: `claude --model opus`), each AI
+pane has a conversation of its own, which follows it:
+
+- **A new pane** (the first time, or ctrl+shift+enter) starts a new
+  conversation, under an id Alley gives it (`claude --session-id ID`).
+- **Once claude has it** (its transcript, `~/.claude/projects/*/ID.jsonl`, or
+  under `$CLAUDE_CONFIG_DIR`), the pane resumes it whenever claude starts
+  there again (`claude --resume ID`): after claude exits and the shell it drops
+  to exits too, and when Alley reopens. Each pane resumes its own, so two
+  panes in one folder never take the same conversation, as
+  `claude --continue` would. With no transcript of it (never made, or
+  deleted since), the pane starts a new conversation under the same id, as
+  the first time.
+- **A pane closed** takes its conversation out of Alley, not out of claude:
+  `claude --resume ID`, or claude's `/resume` picker, still opens it.
+- **Starting afresh** (the target's session file deleted) gives every pane a
+  new conversation, or for a workspace with an `ai` list, those it names
+  again; the old ones stay in claude.
+- **Conversations you already have** come in through a workspace's `ai`
+  list, each entry's `resume` the id of one
+  ([workspace.md](workspace.md#a-workspace-file)), the first time the
+  workspace opens.
+
+The ids are in the target's session file, under `ai`, each pane's `sid`.
+A conversation should run in one claude at a time: before Alley resumes one,
+close it wherever else it is open. Any other `ALLEY_AI` runs as it is, its
+panes keeping nothing between runs.
 
 ## Test
 
@@ -179,6 +213,12 @@ After any change, the window's own size too (another monitor, unmaximized,
 the font's size), the panes take these sizes: the editor 40 columns, with a
 file open as much again as a column of AI panes; the terminals 30% of the
 height under it; panes side by side, or one above another, share equally.
+
+To size them otherwise, drag a border between two panes (kitty 0.46 and
+later), or press ctrl+shift+r (macOS: cmd+r) for kitty's resizing mode. A pane
+sized so stays so until Alley lays the panes out again: the window's size
+changes, a pane opens or closes, a file opens in the editor or its last one
+closes, or ctrl+shift+0.
 
 The editor pane is never closed or split (the close key closes its file in
 front), and the last AI pane and the last terminal are never closed: the

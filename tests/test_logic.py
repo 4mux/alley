@@ -127,13 +127,64 @@ class Session(Folder):
         os.makedirs(self.p('repo', 'src'))
         f = write(self.p('repo', 'a.txt'))
         alley.save_session(self.p('repo'), {
-            'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': self.p('gone'), 'sid': 'junk'}],
+            'ai': [{'cwd': self.p('repo'), 'sid': self.SID, 'name': 'Lead', 'column': 1},
+                   {'cwd': self.p('gone'), 'sid': 'junk', 'name': 7, 'column': 'x'}],
             'terms': [self.p('repo', 'src'), self.p('gone')],
             'files': [f, self.p('gone.txt')]})
         self.assertEqual(alley.load_session(self.p('repo')), {
-            'ai': [{'cwd': self.p('repo'), 'sid': self.SID}, {'cwd': None, 'sid': None}],
+            'ai': [{'cwd': self.p('repo'), 'sid': self.SID, 'name': 'Lead', 'column': 1},
+                   {'cwd': None, 'sid': None, 'name': None, 'column': None}],
             'terms': [self.p('repo', 'src'), None],
             'files': [f]})
+
+    def test_a_workspaces_ai_panes_the_first_time(self):
+        os.makedirs(self.p('proj'))
+        other = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+        w = write(self.p('work.json'), json.dumps({'folders': [{'path': 'proj'}], 'ai': [
+            {'name': 'Lead', 'resume': self.SID}, {'name': ' W1\n', 'resume': other},
+            {'name': 'W2', 'resume': self.SID}, {'resume': 'not an id'}, 'junk', {}]}))
+        self.assertEqual(alley.opening(w)['ai'], [
+            {'cwd': self.p('proj'), 'sid': self.SID, 'name': 'Lead', 'column': None},
+            {'cwd': self.p('proj'), 'sid': other, 'name': 'W1', 'column': None},
+            {'cwd': self.p('proj'), 'sid': None, 'name': 'W2', 'column': None},   # an id taken: a new one
+            {'cwd': self.p('proj'), 'sid': None, 'name': None, 'column': None},
+            {'cwd': self.p('proj'), 'sid': None, 'name': None, 'column': None}])
+        saved = [{'cwd': self.p('proj'), 'sid': other, 'name': 'W1', 'column': 1}]
+        alley.save_session(w, {'ai': saved, 'terms': [], 'files': []})
+        self.assertEqual(alley.opening(w)['ai'], saved)             # after: as saved
+        self.assertEqual(alley.opening(self.d)['ai'], [])           # a folder has none
+        for ai in ('none', {'name': 'x'}):
+            write(w, json.dumps({'folders': [], 'ai': ai}))
+            self.assertEqual(alley.workspace_ai(w), [])
+
+    def test_ai_panes_open_column_by_column(self):
+        names = lambda panes: [(p['name'], p['column']) for p in panes]
+        # as a workspace may say: the W's in the last column, the rest a column each
+        panes = [{'name': n, 'column': c} for n, c in
+                 (('W1', 9), ('Lead', 1), ('W2', 9), ('Tools', 2), ('W3', 9), ('Docs', 3), ('X', None))]
+        self.assertEqual(names(alley.arranged(panes)), [
+            ('Lead', 1), ('Tools', 2), ('Docs', 3), ('W1', 4),       # each column's first
+            ('W2', 4), ('W3', 4), ('X', None)])                         # then the rest
+        plain = [{'name': n} for n in 'abc']
+        self.assertEqual(names(alley.arranged(plain)), [('a', None), ('b', None), ('c', None)])
+
+    def test_ai_panes_still_to_open_by_their_conversation(self):
+        a, b, c = (str(alley.uuid.uuid4()) for _ in range(3))
+        opened = lambda *sids: [{'user_vars': {'sid': x}} for x in sids]
+        panes = [{'sid': a}, {'sid': b}, {'sid': c}]
+        self.assertEqual(alley.still_to_open(panes, opened(a)), [{'sid': b}, {'sid': c}])
+        # the session changed between the first pane's opening and the rest's:
+        # b first now; still each once, none left out
+        self.assertEqual(alley.still_to_open([{'sid': b}, {'sid': a}, {'sid': c}], opened(a)),
+                         [{'sid': b}, {'sid': c}])
+        # without conversations (a new session's), by count
+        self.assertEqual(alley.still_to_open([{}, {'name': 'x'}], opened(a)), [{'name': 'x'}])
+        self.assertEqual(alley.still_to_open([{}], opened(a)), [])
+
+    def test_an_ai_pane_named_is_titled_by_it(self):
+        launch = alley.new_pane('ai', (2, True), self.d, self.SID, 'Lead')
+        self.assertEqual((launch['window_title'], launch['var']), ('Lead', ['role=ai', f'sid={self.SID}', 'name=Lead']))
+        self.assertNotIn('window_title', alley.new_pane('ai', (2, True), self.d, self.SID))
 
     def test_nothing_saved_is_an_empty_session(self):
         empty = {'ai': [], 'terms': [], 'files': []}
@@ -414,9 +465,9 @@ class Plan(unittest.TestCase):
         wins += [win(i, 'ai', 50, 53) for i in ids[1:]]
         return state(split(True, 0.5, split(False, 0.5, 1, 3), chain(ids)), wins)
 
-    def grow(self, st, new, k='ai'):
+    def grow(self, st, new, k='ai', column=None):
         """st with a pane of kind k, window id new, opened where it goes."""
-        beside, h = alley.where(st, k)
+        beside, h = alley.where(st, k, column)
         st = alley.foresee_split(st, beside, k, h)
         st['wins'][new] = {**st['wins'].pop(-1), 'id': new}
 
@@ -476,6 +527,17 @@ class Plan(unittest.TestCase):
             st = self.grow(st, new)
         self.assertEqual(alley.ai_columns(st['pairs']['two']), [[2, 22, 25], [20, 23], [21, 24]])
 
+    def test_ai_panes_in_the_columns_they_are_given(self):
+        st = self.base()                                # 2: the first, column 1
+        for new, col in ((20, 2), (21, 3), (22, 4), (23, 4), (24, 4), (25, 4)):
+            st = self.grow(st, new, column=col)
+        self.assertEqual(alley.ai_columns(st['pairs']['two']), [[2], [20], [21], [22, 23, 24, 25]])
+        ext = alley.extent(st)
+        apply(st, alley.plan(st), ext)
+        row = st['pairs']['two']                        # 2 | (20 | (21 | (22 over 23 over ...)))
+        self.assertAlmostEqual(row['bias'], 1 / 4, delta=0.02)
+        self.assertAlmostEqual(row['two']['two']['two']['bias'], 1 / 4, delta=0.03)
+
     def test_ai_columns_even_out_rows_and_widths(self):
         st = self.base()
         for new in range(20, 24):                       # five: two rows
@@ -496,6 +558,11 @@ class Plan(unittest.TestCase):
             w['columns'] += 20
         self.assertFalse(alley.same_window(before, alley.window(wider)))  # the window's change
         self.assertFalse(alley.same_window(before, alley.window(self.base(ai=3))))  # another pane
+        dragged = self.base(ai=2)
+        ai = [w for w in dragged['wins'].values() if w['user_vars']['role'] == 'ai']
+        ai[0]['columns'] += 15
+        ai[1]['columns'] -= 15
+        self.assertTrue(alley.same_window(before, alley.window(dragged)))   # a border moved by hand
 
     def test_close_plans_only_through_splits_that_survive(self):
         st = self.base(ai=3)
